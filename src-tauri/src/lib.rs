@@ -233,6 +233,18 @@ impl Core {
         self.store.read(|d| d.trakt_links.get(slug).cloned())
     }
 
+    /// Vínculo con Trakt del anime; si no existe se busca automáticamente
+    /// (p. ej. al reproducir desde "Últimos episodios" sin abrir la ficha).
+    async fn link_or_auto(&self, slug: &str) -> Option<TraktLink> {
+        if let Some(l) = self.link_for(slug) {
+            return Some(l);
+        }
+        let card = self.store.read(|d| d.progress.get(slug).map(|p| p.card.clone()));
+        let title = card.as_ref().map(|c| c.title.clone()).filter(|t| !t.is_empty()).unwrap_or_else(|| slug.replace('-', " "));
+        let is_movie = card.and_then(|c| c.kind).map(|k| k.to_lowercase().contains("pel")).unwrap_or(false);
+        self.auto_link(slug, &title, is_movie).await
+    }
+
     fn tmdb(&self) -> Option<Tmdb> {
         Tmdb::new(self.http.clone(), &self.store.settings().tmdb_api_key)
     }
@@ -422,6 +434,9 @@ struct AppInfo {
     scraper_version: u32,
     scraper_source: String,
     base_url: String,
+    data_dir: String,
+    /// Se está ejecutando desde dentro del zip: lo guardado se perdería.
+    from_temp: bool,
 }
 
 #[tauri::command]
@@ -434,6 +449,8 @@ async fn app_info(st: AppState<'_>) -> Res<AppInfo> {
         scraper_version: jk.def().version,
         scraper_source: st.scraper_source.read().await.clone(),
         base_url: jk.base().to_string(),
+        data_dir: st.data_dir.display().to_string(),
+        from_temp: RUNNING_FROM_TEMP.load(std::sync::atomic::Ordering::SeqCst),
     })
 }
 
@@ -610,9 +627,10 @@ async fn rd_enabled(st: AppState<'_>) -> Res<bool> {
 async fn save_progress(st: AppState<'_>, card: AnimeCard, episode: u32, position: f64, duration: f64) -> Res<bool> {
     let became = st.store.save_progress(&card, episode, position, duration).map_err(e2s)?;
     let s = st.store.settings();
-    if became && !s.trakt.scrobble {
-        if let Some(link) = st.link_for(&card.slug) {
-            let core = st.inner().clone();
+    if became && !s.trakt.scrobble && st.store.read(|d| d.trakt_tokens.is_some()) {
+        let core = st.inner().clone();
+        let slug = card.slug.clone();
+        if let Some(link) = core.link_or_auto(&slug).await {
             tokio::spawn(async move {
                 if let Ok((t, tok)) = core.trakt_auth().await {
                     let ep = core.map_ep(&link, episode).await;
@@ -812,16 +830,23 @@ async fn trakt_sync_anime(st: AppState<'_>, card: AnimeCard) -> Res<Option<Anime
     Ok(st.store.read(|d| d.progress.get(&card.slug).cloned()))
 }
 
+/// Devuelve un texto para el registro del reproductor (vacío si no aplica).
 #[tauri::command]
-async fn trakt_scrobble(st: AppState<'_>, slug: String, episode: u32, action: ScrobbleAction, progress: f64) -> Res<bool> {
-    if !st.store.settings().trakt.scrobble {
-        return Ok(false);
+async fn trakt_scrobble(st: AppState<'_>, slug: String, episode: u32, action: ScrobbleAction, progress: f64) -> Res<String> {
+    if !st.store.settings().trakt.scrobble || st.store.read(|d| d.trakt_tokens.is_none()) {
+        return Ok(String::new());
     }
-    let Some(link) = st.link_for(&slug).filter(|l| l.trakt_id > 0) else { return Ok(false) };
+    let Some(link) = st.link_or_auto(&slug).await else { return Err("no se encontró la serie en Trakt; vincúlala desde la ficha (botón Trakt)".into()) };
+    if link.trakt_id == 0 {
+        return Err("la serie sólo está vinculada con TMDB; elige la serie de Trakt desde la ficha".into());
+    }
     let (t, tok) = st.trakt_auth().await.map_err(|e| format!("{e:#}"))?;
     let ep = st.map_ep(&link, episode).await;
     t.scrobble(&tok, action, &link, ep, progress).await.map_err(|e| format!("{e:#}"))?;
-    Ok(true)
+    Ok(match link.kind {
+        MediaKind::Movie => link.title.clone(),
+        _ => format!("{} T{}E{}", link.title, ep.0, ep.1),
+    })
 }
 
 // ============================================================ Real-Debrid
@@ -1125,11 +1150,24 @@ async fn handle_stream(core: Arc<Core>, req: tauri::http::Request<Vec<u8>>) -> t
     http_response(404, vec![], Vec::new())
 }
 
+static RUNNING_FROM_TEMP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Carpeta de datos: en Windows, `datos` junto al ejecutable (portable).
 fn data_dir_for(app: &tauri::App) -> PathBuf {
     #[cfg(windows)]
     {
-        if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.join("datos"))) {
+        let exe = std::env::current_exe().ok();
+        // Abierto desde dentro del .zip: Windows lo extrae en Temp y lo borra al cerrar.
+        let in_temp = exe.as_ref().map(|e| {
+            let e = e.to_string_lossy().to_lowercase();
+            let t = std::env::temp_dir().to_string_lossy().to_lowercase();
+            !t.is_empty() && e.starts_with(t.trim_end_matches('\\'))
+        });
+        if in_temp == Some(true) {
+            tracing::warn!("Ani se está ejecutando desde una carpeta temporal (¿dentro del zip?)");
+            RUNNING_FROM_TEMP.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        if let Some(dir) = exe.and_then(|e| e.parent().map(|p| p.join("datos"))).filter(|_| in_temp != Some(true)) {
             let probe = dir.join(".escritura");
             if std::fs::create_dir_all(&dir).is_ok() && std::fs::write(&probe, b"ok").is_ok() {
                 let _ = std::fs::remove_file(&probe);

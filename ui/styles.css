@@ -255,6 +255,7 @@ body.kbd .p-progress:focus .p-knob { box-shadow: 0 0 0 4px #fff; width: 22px; he
 .spinner { width: 54px; height: 54px; border-radius: 50%; border: 5px solid rgba(255,255,255,.2); border-top-color: var(--accent); animation: spin 0.9s linear infinite; }
 #player-status { color: #eee; max-width: 80vw; text-align: center; font-size: 1.15em; }
 #player-log { list-style: none; margin: 0; padding: 0; max-width: 80vw; max-height: 40vh; overflow: hidden; display: flex; flex-direction: column; justify-content: flex-end; font-size: .85em; color: #aaa; text-align: left; }
+#player-loading.quiet #player-log, #player-loading.quiet #player-status { display: none; }
 #player-log li { padding: 2px 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #player-log li.ok { color: #7d7; } #player-log li.err { color: #f88; } #player-log li.rd { color: #8cf; }
 .logbox { list-style: none; margin: 0; padding: 0; max-height: 60vh; overflow: auto; font-size: .9em; }

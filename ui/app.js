@@ -1001,9 +1001,17 @@ async function renderSettings(_m, token) {
     const b = btn(obj[key] ? 'Sí' : 'No', () => { obj[key] = !obj[key]; b.textContent = obj[key] ? 'Sí' : 'No'; b.classList.toggle('on', obj[key]); save(); }, `toggle${obj[key] ? ' on' : ''}`, { dataset: { key: `set:${key}` } });
     return field(label, b, hint);
   };
-  const text = (obj, key, label, hint, type = 'text') => {
+  const text = (obj, key, label, hint, type = 'text', after) => {
     const i = h('input', { class: 'input small focusable', type, value: obj[key] ?? '', autocomplete: 'off', spellcheck: 'false', dataset: { key: `set:${key}` } });
-    i.addEventListener('change', () => { obj[key] = i.value.trim() || (key === 'ytdlp_path' ? null : ''); save(); });
+    const commit = async () => {
+      const v = i.value.trim() || (key === 'ytdlp_path' ? null : '');
+      if (v === (obj[key] ?? (key === 'ytdlp_path' ? null : ''))) return;
+      obj[key] = v;
+      await save();
+      after?.();
+    };
+    i.addEventListener('change', commit);
+    i.addEventListener('blur', commit);
     i.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); i.blur(); } });
     return field(label, i, hint);
   };
@@ -1085,8 +1093,8 @@ async function renderSettings(_m, token) {
       toggle(s.trakt, 'sync_watched', 'Traer episodios vistos desde Trakt'),
       (() => {
         const adv = h('div', { hidden: !tk.custom },
-          text(s.trakt, 'client_id', 'Client ID propio', 'Sólo si quieres usar tu propia app de Trakt en vez de la integrada.', 'text'),
-          text(s.trakt, 'client_secret', 'Client Secret (opcional)', null, 'password'));
+          text(s.trakt, 'client_id', 'Client ID propio', 'Sólo si quieres usar tu propia app de Trakt en vez de la integrada. Se guarda al salir del campo.', 'text', async () => drawTrakt(await invoke('trakt_status'))),
+          text(s.trakt, 'client_secret', 'Client Secret (opcional)', 'Ponlo si tu app de Trakt lo muestra.', 'password', async () => drawTrakt(await invoke('trakt_status'))));
         const b = btn(tk.custom ? 'Ocultar opciones avanzadas' : 'Opciones avanzadas', () => { adv.hidden = !adv.hidden; b.textContent = adv.hidden ? 'Opciones avanzadas' : 'Ocultar opciones avanzadas'; }, '', { dataset: { key: 'trakt:adv' } });
         return h('div', {}, h('div', { class: 'row-btns', style: { margin: '10px 0' } }, b), adv);
       })()),
@@ -1105,7 +1113,8 @@ async function renderSettings(_m, token) {
         btn('Buscar actualización', async () => { try { toast(await invoke('scraper_update')); const i = await invoke('app_info'); scraperInfo.textContent = `versión ${i.scraper_version} (${i.scraper_source})`; state.homeAt = 0; } catch (e) { toast(errMsg(e), true); } }, '', { dataset: { key: 'scr:update' } }),
         btn('Restaurar el de fábrica', async () => { await invoke('scraper_reset'); const i = await invoke('app_info'); scraperInfo.textContent = `versión ${i.scraper_version} (${i.scraper_source})`; toast('Restaurado'); }, '', { dataset: { key: 'scr:reset' } }))),
     h('section', { class: 'section' }, h('h2', {}, 'Acerca de'),
-      h('p', { class: 'muted' }, `Ani ${info.version} · ${info.platform} · fuente: ${info.base_url}`))));
+      h('p', { class: 'muted' }, `Ani ${info.version} · ${info.platform} · fuente: ${info.base_url}`),
+      info.data_dir ? h('p', { class: 'muted' }, `Datos guardados en: ${info.data_dir}`) : null)));
   restoreFocus();
 }
 
@@ -1272,6 +1281,7 @@ const player = {
     $('#p-title').textContent = this.card.title;
     $('#p-sub').textContent = `Episodio ${ep}`;
     this.logLines = [];
+    this.started = false;
     $('#player-log').replaceChildren();
     this.log(`Episodio ${ep} de ${this.card.title}`);
     this.status('Buscando servidores…');
@@ -1429,7 +1439,12 @@ const player = {
       v.addEventListener('loadedmetadata', onMeta);
       v.addEventListener('error', onErr);
       if (r.kind === 'hls' && window.Hls && Hls.isSupported()) {
-        const hls = new Hls({ maxBufferLength: 60, enableWorker: true });
+        const hls = new Hls({
+          enableWorker: true,
+          // Colchón amplio para que la reproducción no se corte con redes irregulares.
+          maxBufferLength: 120, maxMaxBufferLength: 600, maxBufferSize: 200 * 1000 * 1000, backBufferLength: 90,
+          startFragPrefetch: true, fragLoadingMaxRetry: 6, manifestLoadingMaxRetry: 4, levelLoadingMaxRetry: 4,
+        });
         this.hls = hls;
         hls.on(Hls.Events.ERROR, (_e, data) => {
           if (!data.fatal) return;
@@ -1469,8 +1484,17 @@ const player = {
     $('#embed').src = 'about:blank';
   },
 
+  buffering(on) {
+    const box = $('#player-loading');
+    box.hidden = !on;
+    box.classList.toggle('quiet', on);
+    $('.spinner', box).hidden = false;
+    $('#player-status').textContent = '';
+  },
+
   status(msg, err = false) {
     const box = $('#player-loading');
+    box.classList.remove('quiet');
     box.hidden = !msg;
     if (msg && err) this.log(msg, 'err');
     $('.spinner', box).hidden = !!err;
@@ -1492,7 +1516,13 @@ const player = {
     const v = this.video();
     if (!v.duration) return;
     const pr = (v.currentTime / v.duration) * 100;
-    invoke('trakt_scrobble', { slug: this.slug, episode: this.ep, action, progress: pr }).catch((e) => console.warn('scrobble', e));
+    const names = { start: 'viendo ahora', pause: 'en pausa', stop: pr >= 80 ? 'marcado como visto' : 'detenido' };
+    invoke('trakt_scrobble', { slug: this.slug, episode: this.ep, action, progress: pr })
+      .then((what) => { if (what) this.log(`Trakt: ${names[action] || action} · ${what}`, 'ok'); })
+      .catch((e) => {
+        this.log(`Trakt: ${errMsg(e)}`, 'err');
+        if (action === 'start') toast('Trakt: ' + errMsg(e), true);
+      });
   },
 
   async stop(navigate = true) {
@@ -1646,8 +1676,9 @@ const player = {
       this.scrobbled = false;
       this.showNextCard();
     });
-    v.addEventListener('waiting', () => this.status('Cargando…'));
-    v.addEventListener('playing', () => this.status(null));
+    // Con el vídeo ya empezado, al recargar sólo se ve el círculo, sin textos.
+    v.addEventListener('waiting', () => { if (this.started) this.buffering(true); else this.status('Cargando…'); });
+    v.addEventListener('playing', () => { this.started = true; this.status(null); });
 
     $('#p-back').onclick = () => history.back();
     $('#p-log').onclick = () => this.showLog();
@@ -1712,6 +1743,7 @@ const player = {
 async function boot() {
   try {
     state.info = await invoke('app_info');
+    if (state.info.from_temp) setTimeout(() => toast('Estás abriendo Ani desde dentro del .zip. Descomprímelo en una carpeta para que sea portable; mientras tanto se guarda en tu usuario.', true), 1500);
     state.settings = await invoke('get_settings');
   } catch (e) {
     console.error(e);

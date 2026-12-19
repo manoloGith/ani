@@ -130,13 +130,45 @@ impl Store {
         let path = dir.join("ani-data.json");
         let data = match std::fs::read_to_string(&path) {
             Ok(s) => serde_json::from_str(&s).unwrap_or_else(|e| {
-                tracing::error!("datos corruptos, se guarda copia y se empieza de cero: {e}");
+                tracing::error!("datos con errores ({e}); se recupera lo que se pueda");
                 let _ = std::fs::copy(&path, dir.join("ani-data.corrupt.json"));
-                Data::default()
+                Self::recover(&s)
             }),
             Err(_) => Data::default(),
         };
         Ok(Self { path, data: Mutex::new(data) })
+    }
+
+    /// Recupera campo a campo (y anime a anime) un fichero con partes inválidas,
+    /// para que un dato roto no borre la lista, los ajustes o el resto del progreso.
+    fn recover(text: &str) -> Data {
+        let mut d = Data::default();
+        let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(text) else { return d };
+        macro_rules! field {
+            ($name:ident) => {
+                if let Some(v) = map.get(stringify!($name)) {
+                    if let Ok(x) = serde_json::from_value(v.clone()) {
+                        d.$name = x;
+                    }
+                }
+            };
+        }
+        field!(settings);
+        field!(my_list);
+        field!(trakt_links);
+        field!(trakt_tokens);
+        field!(realdebrid_auth);
+        field!(last_ytdlp_update);
+        field!(last_scraper_check);
+        field!(covers);
+        if let Some(serde_json::Value::Object(prog)) = map.get("progress") {
+            for (k, v) in prog {
+                if let Ok(p) = serde_json::from_value::<AnimeProgress>(v.clone()) {
+                    d.progress.insert(k.clone(), p);
+                }
+            }
+        }
+        d
     }
 
     pub fn read<R>(&self, f: impl FnOnce(&Data) -> R) -> R {
@@ -160,6 +192,9 @@ impl Store {
 
     /// Guarda el progreso de un episodio. Devuelve `true` si acaba de pasar a visto.
     pub fn save_progress(&self, card: &AnimeCard, episode: u32, position: f64, duration: f64) -> Result<bool> {
+        // JSON no admite NaN ni infinito (se guardarían como null y romperían la carga).
+        let position = if position.is_finite() { position.max(0.0) } else { 0.0 };
+        let duration = if duration.is_finite() { duration.max(0.0) } else { 0.0 };
         self.write(|d| {
             let threshold = d.settings.watched_threshold;
             let p = d.progress.entry(card.slug.clone()).or_default();
@@ -272,5 +307,34 @@ mod tests {
         let s = Store::open(&dir).unwrap();
         assert_eq!(s.read(|d| d.my_list.len()), 1);
         let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(test)]
+mod persist_tests {
+    use super::*;
+
+    #[test]
+    fn persists_and_recovers() {
+        let dir = std::env::temp_dir().join(format!("ani-store-{}", rand::random::<u32>()));
+        let card = AnimeCard { slug: "frieren".into(), title: "Frieren".into(), ..Default::default() };
+        {
+            let st = Store::open(&dir).unwrap();
+            assert!(st.toggle_my_list(&card).unwrap());
+            st.write(|d| d.settings.trakt.client_id = "abc".into()).unwrap();
+            st.save_progress(&card, 3, f64::NAN, f64::INFINITY).unwrap();
+        }
+        let st = Store::open(&dir).unwrap();
+        assert_eq!(st.read(|d| d.my_list.len()), 1);
+        assert_eq!(st.settings().trakt.client_id, "abc");
+        // Un progreso roto no borra lo demás.
+        let mut v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("ani-data.json")).unwrap()).unwrap();
+        v["progress"]["roto"] = serde_json::json!({ "card": 5 });
+        std::fs::write(dir.join("ani-data.json"), v.to_string()).unwrap();
+        let st = Store::open(&dir).unwrap();
+        assert_eq!(st.read(|d| d.my_list.len()), 1);
+        assert_eq!(st.settings().trakt.client_id, "abc");
+        assert!(st.read(|d| d.progress.contains_key("frieren")));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

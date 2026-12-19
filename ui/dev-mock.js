@@ -74,7 +74,7 @@
     trakt_logout: () => { store.trakt = false; persist(); },
     trakt_search: ({ query }) => [{ kind: 'show', trakt_id: 1, slug: 'x', title: query, year: 2024 }, { kind: 'show', trakt_id: 2, slug: 'y', title: query + ' (2)', year: 2025 }, { kind: 'movie', trakt_id: 3, slug: 'z', title: query + ': La película', year: 2026 }],
     trakt_link: ({ slug: s, link }) => { if (link) store.links[s] = link; else delete store.links[s]; persist(); },
-    trakt_sync_anime: () => null, trakt_scrobble: () => true,
+    trakt_sync_anime: () => null, trakt_scrobble: () => 'Dandadan T1E12',
     series: ({ slug: s, title }) => s === 'one-piece'
       ? { link: { kind: 'show', trakt_id: 37696, title: 'One Piece', year: 1999, season: 1, episode_offset: 0, absolute: true, auto: true }, absolute: true, current_season: 1, has_meta_source: true, seasons: Array.from({ length: 22 }, (_, i) => ({ number: i + 1, name: `Temporada ${i + 1}`, episode_count: 50, slug: 'one-piece' })) }
       : { link: { kind: 'show', trakt_id: 1, title, year: 2024, season: 1, episode_offset: 0, absolute: false, auto: true }, absolute: false, current_season: 1, has_meta_source: true, seasons: [{ number: 1, episode_count: 24, slug: s }, { number: 2, episode_count: 12, slug: s + '-2nd-season' }, { number: 3, episode_count: 12, slug: null }] },

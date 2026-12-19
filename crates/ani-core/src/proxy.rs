@@ -34,7 +34,21 @@ struct AppState {
     client: reqwest::Client,
     sessions: Arc<RwLock<Sessions>>,
     port: u16,
+    ahead: Arc<std::sync::Mutex<ReadAhead>>,
 }
+
+type Cell = Arc<tokio::sync::OnceCell<Arc<Buffered>>>;
+
+/// Trozos ya descargados (o descargándose) por adelantado: (url, inicio) → respuesta.
+#[derive(Default)]
+struct ReadAhead {
+    map: HashMap<(String, u64), Cell>,
+    order: VecDeque<(String, u64)>,
+}
+
+/// Cuántos trozos se piden por adelantado y cuántos se guardan como máximo.
+const AHEAD: u64 = 3;
+const AHEAD_KEEP: usize = 10;
 
 #[derive(Clone)]
 pub struct Proxy {
@@ -51,7 +65,7 @@ impl Proxy {
     pub async fn start(client: reqwest::Client) -> Result<Self> {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let port = listener.local_addr()?.port();
-        let state = AppState { client, sessions: Default::default(), port };
+        let state = AppState { client, sessions: Default::default(), port, ahead: Default::default() };
         let app = Router::new()
             .route("/s/{id}", get(handle).options(preflight))
             .with_state(state.clone());
@@ -100,7 +114,64 @@ impl Proxy {
     /// Versión con cuerpo completo en memoria para el protocolo interno de la
     /// app (que no admite respuestas en streaming): los rangos se recortan a
     /// trozos de `CHUNK` bytes, como hace el protocolo `asset` de Tauri.
+    /// Como `fetch_raw`, pero con lectura anticipada: al servir un trozo se
+    /// empiezan a descargar los siguientes, así el vídeo no se corta esperando
+    /// a la red en cada petición del reproductor.
     pub async fn fetch_buffered(&self, id: &str, url: &str, range: Option<&str>) -> Buffered {
+        let wanted = range.and_then(parse_range);
+        let Some((start, end)) = wanted else { return self.fetch_raw(id, url, range).await };
+        if end.map(|e| e + 1 - start < CHUNK).unwrap_or(false) {
+            // Rango pequeño y concreto (cabeceras del mp4, byte-ranges HLS): directo.
+            return self.fetch_raw(id, url, range).await;
+        }
+        let b = self.chunk(id, url, start).await;
+        if b.status == 206 {
+            let total = b.headers.iter().find(|(k, _)| k == "content-range").and_then(|(_, v)| v.rsplit('/').next()).and_then(|t| t.parse::<u64>().ok());
+            let n = b.body.len() as u64;
+            if n > 0 {
+                for i in 1..=AHEAD {
+                    let next = start + n * i;
+                    if total.map(|t| next >= t).unwrap_or(false) {
+                        break;
+                    }
+                    let (me, id, url) = (self.clone(), id.to_string(), url.to_string());
+                    tokio::spawn(async move {
+                        me.chunk(&id, &url, next).await;
+                    });
+                }
+            }
+        }
+        (*b).clone()
+    }
+
+    async fn chunk(&self, id: &str, url: &str, start: u64) -> Arc<Buffered> {
+        let key = (url.to_string(), start);
+        let cell: Cell = {
+            let mut ra = self.state.ahead.lock().unwrap();
+            if let Some(c) = ra.map.get(&key) {
+                c.clone()
+            } else {
+                let c: Cell = Default::default();
+                ra.map.insert(key.clone(), c.clone());
+                ra.order.push_back(key.clone());
+                while ra.order.len() > AHEAD_KEEP {
+                    if let Some(old) = ra.order.pop_front() {
+                        ra.map.remove(&old);
+                    }
+                }
+                c
+            }
+        };
+        let b = cell.get_or_init(|| async { Arc::new(self.fetch_raw(id, url, Some(&format!("bytes={start}-"))).await) }).await.clone();
+        if b.status >= 400 {
+            // Los errores no se guardan: se reintentará en la siguiente petición.
+            self.state.ahead.lock().unwrap().map.remove(&key);
+        }
+        b
+    }
+
+    /// Una petición al origen, con el cuerpo completo en memoria.
+    pub async fn fetch_raw(&self, id: &str, url: &str, range: Option<&str>) -> Buffered {
         let Some(headers) = self.session(id).await else {
             return Buffered::error(404, "sesión de stream desconocida");
         };
@@ -195,10 +266,11 @@ impl Proxy {
     }
 }
 
-const CHUNK: u64 = 3 * 1024 * 1024;
+const CHUNK: u64 = 4 * 1024 * 1024;
 const MAX_BUFFER: usize = 24 * 1024 * 1024;
 
 /// Respuesta completa para el protocolo interno de la app.
+#[derive(Clone)]
 pub struct Buffered {
     pub status: u16,
     pub headers: Vec<(String, String)>,
