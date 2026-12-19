@@ -105,11 +105,53 @@ impl RealDebrid {
             .await
             .context("no se pudo contactar con Real-Debrid")?;
         let v = json_or_err(resp).await?;
+        // Archivos que la WebView no reproduce (mkv, avi…): se pide la versión HLS transcodificada.
+        let mime = v.get("mimeType").and_then(Value::as_str).unwrap_or("").to_lowercase();
+        let fname = v.get("filename").and_then(Value::as_str).unwrap_or("").to_lowercase();
+        let playable = mime.contains("mp4") || mime.contains("webm") || fname.ends_with(".mp4") || fname.ends_with(".webm") || fname.ends_with(".m3u8");
+        if !playable {
+            if let Some(id) = v.get("id").and_then(Value::as_str) {
+                match self.transcode(id).await {
+                    Ok(hls) => return Ok(Stream { url: hls, kind: StreamKind::Hls, headers: Default::default(), via: "Real-Debrid (HLS)".into(), title: v.get("filename").and_then(Value::as_str).map(str::to_string) }),
+                    Err(e) => tracing::info!("Real-Debrid sin transcodificación para {fname}: {e:#}"),
+                }
+            }
+        }
         let url = v.get("download").and_then(Value::as_str).ok_or_else(|| anyhow!("Real-Debrid no devolvió enlace"))?.to_string();
         let filename = v.get("filename").and_then(Value::as_str).unwrap_or("").to_lowercase();
         let kind = if filename.ends_with(".m3u8") { StreamKind::Hls } else { Stream::guess_kind(&url) };
         Ok(Stream { url, kind, headers: Default::default(), via: "Real-Debrid".into(), title: v.get("filename").and_then(Value::as_str).map(str::to_string) })
     }
+}
+
+impl RealDebrid {
+    /// Enlace HLS de la transcodificación de Real-Debrid.
+    async fn transcode(&self, id: &str) -> Result<String> {
+        let v = json_or_err(self.client.get(format!("{API}/streaming/transcode/{id}")).bearer_auth(&self.token).send().await?).await?;
+        v.pointer("/apple/full")
+            .and_then(Value::as_str)
+            .or_else(|| v.get("apple").and_then(Value::as_object).and_then(|o| o.values().find_map(Value::as_str)))
+            .map(str::to_string)
+            .ok_or_else(|| anyhow!("sin HLS"))
+    }
+}
+
+/// Real-Debrid entiende mejor los enlaces de descarga que los de "embed".
+pub fn normalize_link(link: &str) -> String {
+    let l = link.to_lowercase();
+    if l.contains("streamtape") {
+        return link.replace("/e/", "/v/");
+    }
+    if l.contains("mixdrop") || l.contains("mxdrop") {
+        return link.replace("/e/", "/f/");
+    }
+    if l.contains("dood") {
+        return link.replace("/e/", "/d/");
+    }
+    if l.contains("mega.nz/embed") {
+        return link.replace("/embed/", "/file/");
+    }
+    link.to_string()
 }
 
 /// ¿El host del enlace está en la lista de Real-Debrid?

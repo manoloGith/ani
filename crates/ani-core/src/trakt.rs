@@ -131,10 +131,18 @@ pub fn now() -> i64 {
 
 impl Trakt {
     pub fn new(client: reqwest::Client, client_id: &str, client_secret: &str) -> Result<Self> {
-        if client_id.trim().is_empty() || client_secret.trim().is_empty() {
-            bail!("configura el Client ID y el Client Secret de Trakt en Ajustes");
+        if client_id.trim().is_empty() {
+            bail!("falta el Client ID de Trakt: usa «Configurar desde el móvil» en Ajustes");
         }
         Ok(Self { client, client_id: client_id.trim().into(), client_secret: client_secret.trim().into() })
+    }
+
+    /// Añade `client_secret` sólo si existe (Trakt ya no lo exige a las apps nuevas).
+    fn with_secret(&self, mut v: Value) -> Value {
+        if !self.client_secret.is_empty() {
+            v["client_secret"] = json!(self.client_secret);
+        }
+        v
     }
 
     fn req(&self, method: reqwest::Method, path: &str, token: Option<&str>) -> reqwest::RequestBuilder {
@@ -177,7 +185,7 @@ impl Trakt {
     pub async fn poll_device(&self, device_code: &str) -> Result<PollResult> {
         let resp = self
             .req(reqwest::Method::POST, "/oauth/device/token", None)
-            .json(&json!({ "code": device_code, "client_id": self.client_id, "client_secret": self.client_secret }))
+            .json(&self.with_secret(json!({ "code": device_code, "client_id": self.client_id })))
             .send()
             .await?;
         match resp.status().as_u16() {
@@ -197,13 +205,12 @@ impl Trakt {
 
     pub async fn refresh(&self, tokens: &TraktTokens) -> Result<TraktTokens> {
         let v = self
-            .send_json(self.req(reqwest::Method::POST, "/oauth/token", None).json(&json!({
+            .send_json(self.req(reqwest::Method::POST, "/oauth/token", None).json(&self.with_secret(json!({
                 "refresh_token": tokens.refresh_token,
                 "client_id": self.client_id,
-                "client_secret": self.client_secret,
                 "redirect_uri": "urn:ietf:wg:oauth:2.0:oob",
                 "grant_type": "refresh_token"
-            })))
+            }))))
             .await?;
         let mut t = tokens_from(&v)?;
         t.username = tokens.username.clone();
@@ -220,9 +227,9 @@ impl Trakt {
 
     pub async fn revoke(&self, tokens: &TraktTokens) -> Result<()> {
         let _ = self
-            .send_json(self.req(reqwest::Method::POST, "/oauth/revoke", None).json(&json!({
-                "token": tokens.access_token, "client_id": self.client_id, "client_secret": self.client_secret
-            })))
+            .send_json(self.req(reqwest::Method::POST, "/oauth/revoke", None).json(&self.with_secret(json!({
+                "token": tokens.access_token, "client_id": self.client_id
+            }))))
             .await;
         Ok(())
     }

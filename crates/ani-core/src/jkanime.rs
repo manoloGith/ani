@@ -137,6 +137,14 @@ impl JkAnime {
         Ok((latest, featured))
     }
 
+    /// Sólo la carátula de un anime (una petición, sin episodios).
+    pub async fn cover(&self, slug: &str) -> Result<Option<String>> {
+        let d = &self.p.def;
+        let url = d.fill(&d.paths.anime, &[("slug", slug.trim_matches('/'))]);
+        let (_, html) = self.get_html(&url).await?;
+        Ok(self.p.parse_details(&html, slug).image)
+    }
+
     // ------------------------------------------------------------------ ficha
 
     pub async fn details(&self, slug: &str) -> Result<AnimeDetails> {

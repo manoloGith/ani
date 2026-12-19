@@ -62,14 +62,37 @@ function fmtTime(s) {
   return (hh ? hh + ':' + String(mm).padStart(2, '0') : mm) + ':' + String(ss).padStart(2, '0');
 }
 
+/** Origen del protocolo interno `stream:` (http://stream.localhost en Windows/Android). */
+let _streamBase;
+function streamBase() {
+  if (_streamBase !== undefined) return _streamBase;
+  try {
+    const c = window.__TAURI__?.core?.convertFileSrc;
+    _streamBase = c ? c('', 'stream').replace(/\/$/, '') : null;
+  } catch { _streamBase = null; }
+  return _streamBase;
+}
+
+/** Imágenes remotas a través de la app (Referer correcto y caché en disco). */
+function imgUrl(src) {
+  if (!src || !/^https?:/i.test(src)) return src;
+  const b = streamBase();
+  return b ? `${b}/img?u=${encodeURIComponent(src)}` : src;
+}
+
 function img(src, alt) {
   const wrap = document.createDocumentFragment();
   if (!src) {
     wrap.append(h('div', { class: 'ph' }, alt || ''));
     return wrap;
   }
-  const i = h('img', { src, alt: alt || '', loading: 'lazy', referrerpolicy: 'no-referrer', decoding: 'async' });
-  i.addEventListener('error', () => i.replaceWith(h('div', { class: 'ph' }, alt || '')));
+  const i = h('img', { src: imgUrl(src), alt: alt || '', referrerpolicy: 'no-referrer', decoding: 'async' });
+  let retried = false;
+  i.addEventListener('error', () => {
+    // Si falla a través de la app, se intenta directa antes de rendirse.
+    if (!retried && i.src !== src) { retried = true; i.src = src; return; }
+    i.replaceWith(h('div', { class: 'ph' }, alt || ''));
+  });
   wrap.append(i);
   return wrap;
 }
@@ -410,6 +433,10 @@ function skeletonRow(n = 8) {
 }
 
 function play(slug, ep, t = 0) {
+  // Al salir del reproductor se vuelve a la ficha del anime, no a la pantalla
+  // de origen: se intercala la ficha en el historial antes del reproductor.
+  const detail = `#/anime/${encodeURIComponent(slug)}`;
+  if (location.hash !== detail) history.pushState(null, '', detail);
   location.hash = `#/ver/${encodeURIComponent(slug)}/${ep}${t > 5 ? `?t=${Math.floor(t)}` : ''}`;
 }
 
@@ -439,7 +466,7 @@ async function renderHome(_m, token) {
     }
     heroBtns.append(btn('ⓘ Más información', () => (location.hash = `#/anime/${encodeURIComponent(heroSrc.slug)}`), heroSrc.episode ? '' : 'primary', { dataset: { key: 'hero:info' }, ...(heroSrc.episode ? {} : { 'data-autofocus': true }) }));
     parts.push(h('section', { class: 'hero' },
-      h('div', { class: 'hero-bg', style: { backgroundImage: heroSrc.image ? `url("${heroSrc.image}")` : '' } }),
+      h('div', { class: 'hero-bg', style: { backgroundImage: heroSrc.image ? `url("${imgUrl(heroSrc.image)}")` : '' } }),
       h('div', { class: 'hero-inner' },
         heroSrc.episode ? h('span', { class: 'badge' }, 'NUEVO EPISODIO') : null,
         h('h1', {}, heroSrc.title),
@@ -726,9 +753,11 @@ async function renderAnime(slug, token) {
       if (date) bits.push(new Date(String(date).slice(0, 10)).toLocaleDateString('es-ES', { day: 'numeric', month: 'short', year: 'numeric' }));
       const thumbEl = h('div', { class: `thumb${m?.still || e.image ? '' : ' poster-fallback'}` }, img(thumb, ''));
       if (p?.watched) thumbEl.append(h('span', { class: 'seen' }, '✓ Visto'));
-      if (pct > 0 && !p?.watched) thumbEl.append(h('div', { class: 'pbar' }, h('i', { style: { width: pct + '%' } })));
+      // Línea roja con lo visto del episodio (completa si está visto).
+      const shown = p?.watched ? 100 : pct;
+      if (shown > 0) thumbEl.append(h('div', { class: 'pbar' }, h('i', { style: { width: Math.min(100, shown) + '%' } })));
       thumbEl.append(h('span', { class: 'playico' }, '▶'));
-      return h('button', {
+      const row = h('button', {
         class: `eprow focusable${p?.watched ? ' watched' : ''}${e.number === cur ? ' current' : ''}`, type: 'button', dataset: { key: `ep:${e.number}` },
         onclick: async () => {
           if (markMode) {
@@ -741,8 +770,19 @@ async function renderAnime(slug, token) {
       }, h('span', { class: 'epnum' }, String(m?.number ?? e.number)), thumbEl,
       h('div', { class: 'epinfo' },
         h('div', { class: 'eptitle' }, title),
-        h('div', { class: 'epmeta' }, bits.join(' · ')),
+        h('div', { class: 'epmeta' }, bits.join(' · ') + (pct > 0 && !p?.watched ? ` · visto ${Math.round(pct)} %` : '')),
         m?.overview ? h('div', { class: 'epover' }, m.overview) : null));
+      const check = h('button', {
+        class: `epcheck focusable${p?.watched ? ' on' : ''}`, type: 'button',
+        title: p?.watched ? 'Desmarcar como visto' : 'Marcar como visto',
+        'aria-label': p?.watched ? 'Desmarcar como visto' : 'Marcar como visto',
+        dataset: { key: `epchk:${e.number}` },
+        onclick: async () => {
+          await toggleWatched([e.number], !p?.watched);
+          focusEl($(`[data-key="epchk:${e.number}"]`));
+        },
+      }, h('span', { class: 'ico' }, p?.watched ? '✓' : ''), h('span', { class: 'lbl' }, p?.watched ? 'Visto' : 'Marcar visto'));
+      return h('div', { class: 'eprow-wrap' }, row, check);
     }));
     if (!d.episodes.length) epsBox.append(h('div', { class: 'empty' }, d.status === 'Por estrenar' ? 'Aún no se ha estrenado.' : 'No hay episodios disponibles.'));
   };
@@ -829,9 +869,9 @@ async function renderAnime(slug, token) {
   document.body.classList.remove('mark-mode');
 
   setView(h('div', { class: 'detail' },
-    h('div', { class: 'detail-bg', style: { backgroundImage: d.banner || d.image ? `url("${d.banner || d.image}")` : '' } }),
+    h('div', { class: 'detail-bg', style: { backgroundImage: d.banner || d.image ? `url("${imgUrl(d.banner || d.image)}")` : '' } }),
     h('div', { class: 'detail-inner' },
-      h('div', { class: 'detail-poster', style: { backgroundImage: d.image ? `url("${d.image}")` : '' } }),
+      h('div', { class: 'detail-poster', style: { backgroundImage: d.image ? `url("${imgUrl(d.image)}")` : '' } }),
       h('div', {},
         h('h1', {}, d.title), meta,
         d.genres.length ? h('div', { class: 'genres' }, d.genres.map((g) => h('span', {}, g))) : null,
@@ -977,13 +1017,16 @@ async function renderSettings(_m, token) {
   // --- Trakt
   const traktBox = h('div');
   const drawTrakt = (st) => {
-    traktBox.replaceChildren(
-      field('Estado', h('span', {}, st.connected ? `Vinculado${st.username ? ` como ${st.username}` : ''}` : st.configured ? 'Sin vincular' : 'Falta configurar la app de Trakt')),
+    traktBox.replaceChildren(...[
+      field('Estado', h('span', {}, st.connected ? `Vinculado${st.username ? ` como ${st.username}` : ''}` : st.configured ? 'Sin vincular' : 'Falta el Client ID de Trakt')),
+      !st.configured ? h('p', { class: 'muted' }, 'Esta versión no trae Client ID de Trakt integrado. Pulsa «Configurar desde el móvil», crea una app en Trakt desde el teléfono y pega su Client ID. Sólo hace falta una vez.') : null,
       h('div', { class: 'row-btns', style: { margin: '10px 0' } },
         st.connected
           ? btn('Desvincular cuenta', async () => { if (await confirmBox('¿Desvincular la cuenta de Trakt?', 'Desvincular')) { await invoke('trakt_logout'); drawTrakt(await invoke('trakt_status')); } }, '', { dataset: { key: 'trakt:logout' } })
-          : btn('Vincular con Trakt (código QR)', () => traktConnect(async () => drawTrakt(await invoke('trakt_status'))), 'accent', { dataset: { key: 'trakt:connect' } })),
-    );
+          : st.configured
+            ? btn('Vincular con Trakt', () => traktConnect(async () => drawTrakt(await invoke('trakt_status'))), 'accent', { dataset: { key: 'trakt:connect' } })
+            : btn('Configurar desde el móvil', () => phoneSetup(), 'accent', { dataset: { key: 'trakt:phone' } })),
+    ].filter(Boolean));
   };
   drawTrakt(tk);
 
@@ -1019,6 +1062,9 @@ async function renderSettings(_m, token) {
 
   setView(h('div', { class: 'page settings' },
     h('h1', {}, 'Ajustes'),
+    h('section', { class: 'section' }, h('h2', {}, 'Configurar desde el móvil'),
+      h('p', { class: 'muted' }, 'Escanea un QR con el teléfono y escribe ahí las claves (TMDB, Real-Debrid, Trakt, resolutor) en vez de con el mando. El móvil tiene que estar en la misma red wifi.'),
+      h('div', { class: 'row-btns', style: { margin: '10px 0' } }, btn('Abrir configuración en el móvil', () => phoneSetup(), 'accent', { dataset: { key: 'set:phone' } }))),
     h('section', { class: 'section' }, h('h2', {}, 'Reproducción'),
       choice(s, 'preferred_lang', 'Idioma preferido', [['JAP', 'Japonés subtitulado'], ['LAT', 'Español latino']]),
       choice(s, 'resolve_mode', 'Cómo obtener el vídeo', [['auto', 'Automático (recomendado)'], ['ytdlp', 'Sólo yt-dlp'], ['native', 'Sólo extractores internos'], ['remote', 'Sólo resolutor remoto'], ['embed', 'Reproductor web del servidor']],
@@ -1028,17 +1074,22 @@ async function renderSettings(_m, token) {
       text(s, 'remote_resolver_url', 'Resolutor remoto (URL)', 'Ej.: http://192.168.1.20:7878 — el programa ani-resolver en tu PC ejecuta yt-dlp para la TV.', 'url'),
       text(s, 'remote_resolver_token', 'Token del resolutor', 'Opcional, si arrancaste ani-resolver con --token.', 'password')),
     h('section', { class: 'section' }, h('h2', {}, 'Real-Debrid (opcional)'),
-      h('p', { class: 'muted' }, 'Si lo activas, primero se intenta reproducir a través de Real-Debrid los servidores compatibles (Mega, Streamtape, Mixdrop, Filemoon…): es más rápido y sin anuncios. Si falla, se sigue con yt-dlp y el resto como siempre.'),
+      h('p', { class: 'muted' }, 'Si está activo y vinculado, el reproductor prueba primero todos los servidores a través de Real-Debrid (verás «Abriendo con Real-Debrid: servidor …»). Si ninguno funciona, vuelve a probarlos sin Real-Debrid.'),
       toggle(s, 'realdebrid_enabled', 'Usar Real-Debrid para reproducir'),
       rdBox,
       text(s, 'realdebrid_token', 'Token de API (alternativa al QR)', 'Lo tienes en real-debrid.com/apitoken.', 'password')),
     h('section', { class: 'section' }, h('h2', {}, 'Trakt.tv'),
-      h('p', { class: 'muted' }, 'Crea una app en trakt.tv/oauth/applications (Redirect URI: urn:ietf:wg:oauth:2.0:oob) y copia aquí su Client ID y Client Secret. Sólo hace falta una vez.'),
-      text(s.trakt, 'client_id', 'Client ID', null, 'text'),
-      text(s.trakt, 'client_secret', 'Client Secret', null, 'password'),
+      h('p', { class: 'muted' }, 'Pulsa «Vincular con Trakt», escanea el QR con el móvil y aprueba. No hay que escribir nada en la tele.'),
+      traktBox,
       toggle(s.trakt, 'scrobble', 'Scrobble (enviar lo que estás viendo)'),
       toggle(s.trakt, 'sync_watched', 'Traer episodios vistos desde Trakt'),
-      traktBox),
+      (() => {
+        const adv = h('div', { hidden: !tk.custom },
+          text(s.trakt, 'client_id', 'Client ID propio', 'Sólo si quieres usar tu propia app de Trakt en vez de la integrada.', 'text'),
+          text(s.trakt, 'client_secret', 'Client Secret (opcional)', null, 'password'));
+        const b = btn(tk.custom ? 'Ocultar opciones avanzadas' : 'Opciones avanzadas', () => { adv.hidden = !adv.hidden; b.textContent = adv.hidden ? 'Opciones avanzadas' : 'Ocultar opciones avanzadas'; }, '', { dataset: { key: 'trakt:adv' } });
+        return h('div', {}, h('div', { class: 'row-btns', style: { margin: '10px 0' } }, b), adv);
+      })()),
     h('section', { class: 'section' }, h('h2', {}, 'Fichas de episodios (TMDB)'),
       h('p', { class: 'muted' }, 'Con una clave gratuita de themoviedb.org (Ajustes → API) cada episodio muestra su captura y la sinopsis en español. Sin ella se usan los títulos y sinopsis de Trakt.'),
       text(s, 'tmdb_api_key', 'Clave API o token de TMDB', null, 'password')),
@@ -1056,6 +1107,55 @@ async function renderSettings(_m, token) {
     h('section', { class: 'section' }, h('h2', {}, 'Acerca de'),
       h('p', { class: 'muted' }, `Ani ${info.version} · ${info.platform} · fuente: ${info.base_url}`))));
   restoreFocus();
+}
+
+// ============================================================ Configurar desde el móvil
+
+async function phoneSetup() {
+  let r;
+  try {
+    r = await invoke('phone_setup_start');
+  } catch (e) {
+    toast(errMsg(e), true);
+    return;
+  }
+  let stopped = false;
+  let saves = r.saves;
+  let changed = false;
+  const status = h('p', { class: 'muted' }, 'Esperando a que guardes desde el móvil…');
+  openModal([
+    h('h2', {}, 'Configurar desde el móvil'),
+    h('div', { class: 'qr-wrap' }, h('div', { html: r.qr_svg }), h('div', {},
+      h('p', {}, '1. Conecta el móvil a la misma wifi.'),
+      h('p', {}, '2. Escanea el QR y rellena lo que quieras.'),
+      h('p', {}, '3. Pulsa «Guardar en la app».'),
+      h('p', { class: 'muted' }, 'O abre en el navegador del móvil:'),
+      h('div', { class: 'code small' }, r.url),
+      !r.lan ? h('p', { class: 'muted' }, 'Aviso: no se ha detectado la red local.') : null,
+      h('p', { class: 'muted' }, 'El enlace caduca en 10 minutos.'),
+      status)),
+    h('div', { class: 'row-btns', style: { marginTop: '16px' } }, btn('Hecho', () => closeModal(), 'primary', { 'data-autofocus': true })),
+  ], {
+    onClose: () => {
+      stopped = true;
+      invoke('phone_setup_stop').catch(() => {});
+      if (changed && (location.hash || '').startsWith('#/ajustes')) router();
+    },
+  });
+  const tick = async () => {
+    if (stopped) return;
+    try {
+      const n = await invoke('phone_setup_poll');
+      if (n > saves) {
+        saves = n;
+        changed = true;
+        status.textContent = '¡Guardado! Puedes seguir cambiando cosas o pulsar «Hecho».';
+        toast('Ajustes guardados desde el móvil');
+      }
+    } catch { /* sigue */ }
+    setTimeout(tick, 2000);
+  };
+  setTimeout(tick, 2000);
 }
 
 // ============================================================ Trakt: vincular cuenta (QR)
@@ -1145,6 +1245,7 @@ const player = {
   scrobbled: false,
   nextTimer: null,
   session: 0,
+  logLines: [],
 
   el: () => $('#player'),
   video: () => $('#video'),
@@ -1170,6 +1271,9 @@ const player = {
     this.card = cached ? { slug, title: cached.title, image: cached.image, kind: cached.kind, status: cached.status } : { slug, title: slug.replace(/-/g, ' ') };
     $('#p-title').textContent = this.card.title;
     $('#p-sub').textContent = `Episodio ${ep}`;
+    this.logLines = [];
+    $('#player-log').replaceChildren();
+    this.log(`Episodio ${ep} de ${this.card.title}`);
     this.status('Buscando servidores…');
     this.showUI();
     focusEl($('#p-play'), { instant: true });
@@ -1182,6 +1286,7 @@ const player = {
         $('#p-title').textContent = this.card.title;
       }
       this.servers = this.info.servers;
+      this.log(`${this.servers.length} servidor(es): ${this.servers.map((x) => x.name).join(', ')}`);
       $('#p-next').disabled = !this.info.has_next;
       $('#p-prev').disabled = !this.info.has_prev;
       await this.tryServers(0, session);
@@ -1190,38 +1295,113 @@ const player = {
     }
   },
 
+  /** Registro visible de cada intento (pantalla de carga y botón «Registro»). */
+  log(msg, cls = '') {
+    const t = new Date().toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    this.logLines.push({ t, msg, cls });
+    const ol = $('#player-log');
+    ol.append(h('li', { class: cls }, msg));
+    while (ol.children.length > 8) ol.firstChild.remove();
+    console.info('[reproductor]', msg);
+  },
+
+  showLog() {
+    const lines = this.logLines.length ? this.logLines : [{ t: '', msg: 'Todavía no hay intentos.', cls: '' }];
+    openModal([
+      h('h2', {}, 'Registro de reproducción'),
+      h('ol', { class: 'logbox' }, lines.map((l) => h('li', { class: l.cls }, `${l.t}  ${l.msg}`))),
+      h('div', { class: 'row-btns' }, btn('Cerrar', () => closeModal(), 'primary', { 'data-autofocus': true })),
+    ]);
+  },
+
+  /**
+   * Fase 1: si Real-Debrid está activo, todos los servidores por Real-Debrid.
+   * Fase 2: todos los servidores sin Real-Debrid (yt-dlp, nativo, remoto).
+   * Los que sólo ofrecen su reproductor web (embed) quedan para el final.
+   */
   async tryServers(from, session, single = false) {
     const embeds = [];
-    for (let i = from; i < this.servers.length; i++) {
+    const list = single ? [this.servers[from]] : this.servers.slice(from);
+    const label = (s) => `${s.name}${s.lang ? ` (${s.lang})` : ''}`;
+    if (!list.length) {
+      this.log('Este episodio no tiene servidores.', 'err');
+    }
+    let rd = false;
+    try { rd = await invoke('rd_enabled'); } catch { rd = false; }
+    if (session !== this.session) return;
+
+    if (rd) {
+      this.log(`Real-Debrid activo: probando ${list.length} servidor(es) por Real-Debrid.`, 'rd');
+      for (const s of list) {
+        if (session !== this.session) return;
+        this.status(`Abriendo con Real-Debrid: servidor ${label(s)}…`);
+        try {
+          const r = await invoke('resolve', { url: s.url, slug: this.slug, episode: this.ep, rd: true });
+          if (session !== this.session) return;
+          this.log(`Real-Debrid · ${label(s)}: enlace obtenido (${r.kind}).`, 'rd');
+          if (await this.load(r, session, `Real-Debrid · ${label(s)}`)) { this.serverIdx = this.servers.indexOf(s); this.via = r.via; return; }
+        } catch (e) {
+          this.log(`Real-Debrid · ${label(s)}: ${errMsg(e)}`, 'err');
+        }
+      }
       if (session !== this.session) return;
-      const s = this.servers[i];
-      this.status(`Probando ${s.name}${s.lang ? ` (${s.lang})` : ''}…`);
+      this.log('Real-Debrid no pudo con ningún servidor; ahora sin Real-Debrid.', 'rd');
+    }
+
+    for (const s of list) {
+      if (session !== this.session) return;
+      this.status(`Abriendo servidor ${label(s)}…`);
       try {
-        const r = await invoke('resolve', { url: s.url, slug: this.slug, episode: this.ep });
+        const r = await invoke('resolve', { url: s.url, slug: this.slug, episode: this.ep, rd: false });
         if (session !== this.session) return;
         if (r.kind === 'embed') {
-          embeds.push([i, r]);
-          if (single) break;
+          this.log(`${label(s)}: sólo reproductor web. ${r.via.replace(/^embed\s*/, '')}`, 'err');
+          embeds.push([this.servers.indexOf(s), r]);
           continue;
         }
-        const ok = await this.load(r, session);
-        if (ok) { this.serverIdx = i; return; }
+        this.log(`${label(s)}: enlace obtenido vía ${r.via} (${r.kind}).`);
+        if (await this.load(r, session, label(s))) { this.serverIdx = this.servers.indexOf(s); this.via = r.via; return; }
       } catch (e) {
-        console.warn('servidor', s.name, e);
+        this.log(`${label(s)}: ${errMsg(e)}`, 'err');
       }
-      if (single) break;
     }
     if (session !== this.session) return;
     if (embeds.length) {
       const [i, r] = embeds[0];
       this.serverIdx = i;
+      this.log(`Se abre el reproductor web de ${label(this.servers[i])}.`);
       this.loadEmbed(r);
       return;
     }
-    this.status('Ningún servidor ha funcionado. Prueba otro en «Servidores».', true);
+    this.status('Ningún servidor ha funcionado. Mira «Registro» o prueba otro en «Servidores».', true);
   },
 
-  load(r, session) {
+  /** Prueba el stream por el protocolo interno y, si falla, por el servidor local. */
+  async load(r, session, name) {
+    const base = streamBase();
+    const internal = r.path && base ? base + r.path : null;
+    const cands = [];
+    if (state.info?.platform === 'android') {
+      cands.push(['servidor local', r.url]);
+      if (internal) cands.push(['protocolo interno', internal]);
+    } else {
+      if (internal) cands.push(['protocolo interno', internal]);
+      cands.push(['servidor local', r.url]);
+    }
+    for (const [how, url] of cands) {
+      if (session !== this.session) return false;
+      const res = await this.loadUrl({ ...r, url }, session);
+      if (res === true) {
+        this.log(`Reproduciendo ${name} vía ${r.via} (${how}).`, 'ok');
+        $('#p-sub').textContent = `Episodio ${this.ep} · ${name} · ${r.via}`;
+        return true;
+      }
+      this.log(`${name}: no se pudo reproducir por ${how}: ${res}`, 'err');
+    }
+    return false;
+  },
+
+  loadUrl(r, session) {
     return new Promise((resolve) => {
       const v = this.video();
       this.destroyMedia();
@@ -1231,21 +1411,32 @@ const player = {
       let settled = false;
       const done = (ok) => { if (settled) return; settled = true; clearTimeout(to); v.removeEventListener('loadedmetadata', onMeta); v.removeEventListener('error', onErr); resolve(ok); };
       const onMeta = () => {
-        if (session !== this.session) return done(false);
+        if (session !== this.session) return done('cancelado');
         if (this.startAt > 5 && v.duration && this.startAt < v.duration - 10) v.currentTime = this.startAt;
         this.startAt = 0;
         v.play().catch(() => {});
         this.status(null);
         done(true);
       };
-      const onErr = () => done(false);
-      const to = setTimeout(() => done(false), 25000);
+      const mediaErr = () => {
+        const e = v.error;
+        if (!e) return 'error del reproductor';
+        const names = { 1: 'cancelado', 2: 'error de red', 3: 'no se pudo decodificar', 4: 'formato no compatible' };
+        return `${names[e.code] || 'error ' + e.code}${e.message ? ' (' + e.message + ')' : ''}`;
+      };
+      const onErr = () => done(mediaErr());
+      const to = setTimeout(() => done('tiempo de espera agotado (25 s)'), 25000);
       v.addEventListener('loadedmetadata', onMeta);
       v.addEventListener('error', onErr);
       if (r.kind === 'hls' && window.Hls && Hls.isSupported()) {
         const hls = new Hls({ maxBufferLength: 60, enableWorker: true });
         this.hls = hls;
-        hls.on(Hls.Events.ERROR, (_e, data) => { if (data.fatal) { if (!v.duration) done(false); else this.status('Error de reproducción, cambia de servidor', true); } });
+        hls.on(Hls.Events.ERROR, (_e, data) => {
+          if (!data.fatal) return;
+          const why = `HLS ${data.details || data.type}${data.response?.code ? ' ' + data.response.code : ''}`;
+          if (!v.duration) done(why);
+          else { this.log(`Error durante la reproducción: ${why}`, 'err'); this.status('Error de reproducción, cambia de servidor', true); }
+        });
         hls.loadSource(r.url);
         hls.attachMedia(v);
       } else {
@@ -1281,6 +1472,7 @@ const player = {
   status(msg, err = false) {
     const box = $('#player-loading');
     box.hidden = !msg;
+    if (msg && err) this.log(msg, 'err');
     $('.spinner', box).hidden = !!err;
     $('#player-status').textContent = msg || '';
   },
@@ -1374,7 +1566,7 @@ const player = {
       btn(`${i === this.serverIdx ? '▶ ' : ''}${s.name}${s.lang ? ` · ${s.lang}` : ''}`, () => {
         closeModal();
         this.startAt = this.video().currentTime || this.startAt;
-        this.tryServers(i, this.session, true);
+        this.tryServers(i, ++this.session, true);
       }, i === this.serverIdx ? 'sel' : '', i === this.serverIdx ? { 'data-autofocus': true } : {})));
     openModal([h('h2', {}, 'Servidores'), list, h('div', { class: 'row-btns' }, btn('Cerrar', () => closeModal()))]);
   },
@@ -1458,6 +1650,7 @@ const player = {
     v.addEventListener('playing', () => this.status(null));
 
     $('#p-back').onclick = () => history.back();
+    $('#p-log').onclick = () => this.showLog();
     $('#p-play').onclick = () => this.togglePlay();
     $('#p-rew').onclick = () => this.seek(-10);
     $('#p-fwd').onclick = () => this.seek(10);

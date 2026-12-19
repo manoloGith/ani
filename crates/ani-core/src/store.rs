@@ -104,6 +104,8 @@ pub struct Data {
     /// Marcas de tiempo de tareas periódicas (actualizaciones).
     pub last_ytdlp_update: i64,
     pub last_scraper_check: i64,
+    /// Carátula conocida de cada anime (slug → URL), para "Últimos episodios".
+    pub covers: HashMap<String, String>,
 }
 
 /// Elemento de "Seguir viendo".

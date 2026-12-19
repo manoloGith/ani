@@ -24,7 +24,7 @@
   <div id="player" hidden>
     <video id="video" playsinline preload="auto"></video>
     <iframe id="embed" hidden allow="autoplay; fullscreen; encrypted-media" allowfullscreen referrerpolicy="no-referrer"></iframe>
-    <div id="player-loading" class="spinner-wrap" hidden><div class="spinner"></div><div id="player-status"></div></div>
+    <div id="player-loading" class="spinner-wrap" hidden><div class="spinner"></div><div id="player-status"></div><ol id="player-log"></ol></div>
     <div id="player-ui">
       <div class="p-top">
         <button class="p-btn focusable" id="p-back" aria-label="Volver">‹ Volver</button>
@@ -47,6 +47,7 @@
           </div>
           <div class="p-controls">
             <button class="p-btn focusable" id="p-servers">Servidores</button>
+            <button class="p-btn focusable" id="p-log" aria-label="Registro de intentos">Registro</button>
             <button class="p-btn focusable" id="p-full" aria-label="Pantalla completa">⛶</button>
           </div>
         </div>

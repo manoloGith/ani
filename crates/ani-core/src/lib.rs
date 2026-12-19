@@ -17,6 +17,7 @@ pub mod proxy;
 pub mod realdebrid;
 pub mod resolver;
 pub mod scraper_def;
+pub mod setup_server;
 pub mod store;
 pub mod trakt;
 pub mod unpacker;

@@ -25,9 +25,13 @@ jobs:
       - run: cargo test -p ani-core
 
   windows:
-    name: Windows (instalador)
+    name: Windows (portable)
     needs: tests
     runs-on: windows-latest
+    env:
+      # Client ID de Trakt integrado (secreto del repositorio; si falta, se configura desde la app).
+      ANI_TRAKT_CLIENT_ID: ${{ secrets.TRAKT_CLIENT_ID }}
+      ANI_TRAKT_CLIENT_SECRET: ${{ secrets.TRAKT_CLIENT_SECRET }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -37,26 +41,31 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: npm ci
-      - name: Compilar la app
-        run: npx tauri build
+      - name: Compilar la app (sin instalador)
+        run: npx tauri build --no-bundle
       - name: Compilar ani-resolver
         run: cargo build --release -p ani-resolver
-      - name: Reunir archivos
+      - name: Reunir la versión portable
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force out | Out-Null
-          Copy-Item target/release/bundle/nsis/*.exe out/
-          Copy-Item target/release/ani-resolver.exe out/
-          Get-ChildItem out
+          $dir = "out/Ani"
+          New-Item -ItemType Directory -Force "$dir/datos" | Out-Null
+          Copy-Item target/release/ani.exe "$dir/Ani.exe"
+          Copy-Item target/release/ani-resolver.exe "$dir/"
+          Set-Content -Encoding utf8 "$dir/datos/LEEME.txt" "Aqui guarda Ani sus ajustes, progreso, yt-dlp y la cache. Copia la carpeta Ani entera para llevartela a otro PC."
+          Get-ChildItem -Recurse out
       - uses: actions/upload-artifact@v4
         with:
-          name: ani-windows
-          path: out/*
+          name: ani-windows-portable
+          path: out/
 
   android:
     name: Android TV (APK)
     needs: tests
     runs-on: ubuntu-latest
+    env:
+      ANI_TRAKT_CLIENT_ID: ${{ secrets.TRAKT_CLIENT_ID }}
+      ANI_TRAKT_CLIENT_SECRET: ${{ secrets.TRAKT_CLIENT_SECRET }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

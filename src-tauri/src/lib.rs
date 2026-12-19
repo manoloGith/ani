@@ -12,6 +12,7 @@ use ani_core::proxy::Proxy;
 use ani_core::realdebrid::{self, RdDevice, RealDebrid};
 use ani_core::resolver::{self, ResolverConfig};
 use ani_core::scraper_def::{self, ScraperDef};
+use ani_core::setup_server::{self, SetupServer};
 use ani_core::store::{AnimeProgress, ContinueItem, Settings, Store};
 use ani_core::trakt::{self, DeviceCode, MediaKind, PollResult, ScrobbleAction, Trakt, TraktLink};
 use ani_core::ytdlp;
@@ -24,6 +25,17 @@ type Res<T> = Result<T, String>;
 
 fn e2s(e: impl std::fmt::Display) -> String {
     e.to_string()
+}
+
+fn sniff_image(b: &[u8]) -> &'static str {
+    match b {
+        [0xFF, 0xD8, ..] => "image/jpeg",
+        [0x89, b'P', b'N', b'G', ..] => "image/png",
+        [b'G', b'I', b'F', ..] => "image/gif",
+        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => "image/webp",
+        _ if b.starts_with(b"<svg") || b.starts_with(b"<?xml") => "image/svg+xml",
+        _ => "image/jpeg",
+    }
 }
 
 pub struct Core {
@@ -39,6 +51,19 @@ pub struct Core {
     rd_device: Mutex<Option<RdDevice>>,
     rd_domains: Mutex<Option<Vec<String>>>,
     eps_cache: Mutex<HashMap<String, Vec<EpMeta>>>,
+    /// Página de configuración desde el móvil (si está abierta) y nº de guardados.
+    setup: Mutex<Option<SetupServer>>,
+    setup_saves: Arc<std::sync::atomic::AtomicU32>,
+}
+
+/// Client ID / secreto de Trakt del desarrollador, fijados al compilar
+/// (variables `ANI_TRAKT_CLIENT_ID` y `ANI_TRAKT_CLIENT_SECRET` del CI).
+const BUILTIN_TRAKT_ID: Option<&str> = option_env!("ANI_TRAKT_CLIENT_ID");
+const BUILTIN_TRAKT_SECRET: Option<&str> = option_env!("ANI_TRAKT_CLIENT_SECRET");
+
+fn builtin_trakt() -> Option<(String, String)> {
+    let id = BUILTIN_TRAKT_ID.map(str::trim).filter(|s| !s.is_empty())?;
+    Some((id.to_string(), BUILTIN_TRAKT_SECRET.unwrap_or("").trim().to_string()))
 }
 
 type AppState<'a> = State<'a, Arc<Core>>;
@@ -95,9 +120,101 @@ impl Core {
         RealDebrid::new(self.http.clone(), &self.store.settings().realdebrid_token)
     }
 
-    fn trakt_client(&self) -> anyhow::Result<Trakt> {
+    /// Credenciales de Trakt: las del usuario (si las puso) o las integradas.
+    fn trakt_creds(&self) -> (String, String) {
         let s = self.store.settings();
-        Trakt::new(self.http.clone(), &s.trakt.client_id, &s.trakt.client_secret)
+        if !s.trakt.client_id.trim().is_empty() {
+            return (s.trakt.client_id.trim().into(), s.trakt.client_secret.trim().into());
+        }
+        builtin_trakt().unwrap_or_default()
+    }
+
+    fn trakt_client(&self) -> anyhow::Result<Trakt> {
+        let (id, secret) = self.trakt_creds();
+        Trakt::new(self.http.clone(), &id, &secret)
+    }
+
+    /// Guarda las carátulas de las tarjetas para reutilizarlas.
+    fn remember_covers(&self, cards: &[AnimeCard]) {
+        let new: Vec<(String, String)> = self.store.read(|d| {
+            cards
+                .iter()
+                .filter(|c| c.episode.is_none())
+                .filter_map(|c| c.image.as_ref().map(|i| (c.slug.clone(), i.clone())))
+                .filter(|(s, i)| d.covers.get(s) != Some(i))
+                .collect()
+        });
+        if !new.is_empty() {
+            let _ = self.store.write(|d| d.covers.extend(new));
+        }
+    }
+
+    /// "Últimos episodios" con la carátula del anime en vez de la captura.
+    async fn latest_with_covers(&self, jk: &JkAnime, latest: &mut [AnimeCard]) {
+        let known = self.store.read(|d| d.covers.clone());
+        let mut missing: Vec<String> = Vec::new();
+        for c in latest.iter_mut() {
+            match known.get(&c.slug) {
+                Some(cover) => c.image = Some(cover.clone()),
+                None if !missing.contains(&c.slug) => missing.push(c.slug.clone()),
+                None => {}
+            }
+        }
+        if missing.is_empty() {
+            return;
+        }
+        use futures_util::StreamExt;
+        let found: Vec<(String, String)> = futures_util::stream::iter(missing.into_iter().take(40))
+            .map(|slug| async move {
+                let r = tokio::time::timeout(std::time::Duration::from_secs(12), jk.cover(&slug)).await;
+                (slug, r.ok().and_then(|r| r.ok()).flatten())
+            })
+            .buffer_unordered(8)
+            .filter_map(|(s, c)| async move { c.map(|c| (s, c)) })
+            .collect()
+            .await;
+        for c in latest.iter_mut() {
+            if let Some((_, cover)) = found.iter().find(|(s, _)| *s == c.slug) {
+                c.image = Some(cover.clone());
+            }
+        }
+        if !found.is_empty() {
+            let _ = self.store.write(|d| d.covers.extend(found));
+        }
+    }
+
+    /// Imagen remota a través de la app (con Referer de la web y caché en disco).
+    async fn image(&self, url: &str) -> (u16, String, Vec<u8>) {
+        let dir = self.data_dir.join("cache").join("img");
+        let mut hash: u64 = 0xcbf29ce484222325;
+        for b in url.as_bytes() {
+            hash ^= *b as u64;
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+        let file = dir.join(format!("{hash:016x}"));
+        if let Ok(bytes) = tokio::fs::read(&file).await {
+            return (200, sniff_image(&bytes).into(), bytes);
+        }
+        let base = format!("{}/", self.jk.read().await.base());
+        let mut req = self.http.get(url);
+        if !url.contains("tmdb.org") && !url.contains("trakt.tv") {
+            req = req.header("Referer", &base);
+        }
+        match req.send().await {
+            Ok(r) if r.status().is_success() => match r.bytes().await {
+                Ok(b) => {
+                    let bytes = b.to_vec();
+                    if bytes.len() > 200 {
+                        let _ = tokio::fs::create_dir_all(&dir).await;
+                        let _ = tokio::fs::write(&file, &bytes).await;
+                    }
+                    (200, sniff_image(&bytes).into(), bytes)
+                }
+                Err(e) => (502, "text/plain".into(), e.to_string().into_bytes()),
+            },
+            Ok(r) => (r.status().as_u16(), "text/plain".into(), Vec::new()),
+            Err(e) => (502, "text/plain".into(), e.to_string().into_bytes()),
+        }
     }
 
     /// Cliente y access token válidos (renueva si hace falta).
@@ -349,6 +466,7 @@ async fn home(st: AppState<'_>) -> Res<Home> {
     let mut out = Home { continue_watching: st.store.continue_watching(), my_list: st.store.read(|d| d.my_list.clone()), ..Default::default() };
     match h {
         Ok((latest, featured)) => {
+            st.remember_covers(&featured);
             out.latest = latest;
             out.featured = featured;
         }
@@ -366,6 +484,10 @@ async fn home(st: AppState<'_>) -> Res<Home> {
         Ok(p) => out.upcoming = p.items,
         Err(e) => out.errors.push(format!("estrenos: {e:#}")),
     }
+    st.remember_covers(&out.airing);
+    st.remember_covers(&out.popular);
+    st.remember_covers(&out.upcoming);
+    st.latest_with_covers(&jk, &mut out.latest).await;
     Ok(out)
 }
 
@@ -381,13 +503,17 @@ async fn home_local(st: AppState<'_>) -> Res<Value> {
 #[tauri::command]
 async fn directory(st: AppState<'_>, filters: DirectoryFilters, page: Option<u32>) -> Res<Page<AnimeCard>> {
     let jk = st.jk.read().await.clone();
-    jk.directory(&filters, page.unwrap_or(1)).await.map_err(|e| format!("{e:#}"))
+    let p = jk.directory(&filters, page.unwrap_or(1)).await.map_err(|e| format!("{e:#}"))?;
+    st.remember_covers(&p.items);
+    Ok(p)
 }
 
 #[tauri::command]
 async fn search(st: AppState<'_>, query: String, page: Option<u32>) -> Res<Page<AnimeCard>> {
     let jk = st.jk.read().await.clone();
-    jk.search(&query, page.unwrap_or(1)).await.map_err(|e| format!("{e:#}"))
+    let p = jk.search(&query, page.unwrap_or(1)).await.map_err(|e| format!("{e:#}"))?;
+    st.remember_covers(&p.items);
+    Ok(p)
 }
 
 #[derive(Serialize)]
@@ -405,6 +531,9 @@ async fn anime(st: AppState<'_>, slug: String) -> Res<AnimeView> {
     let total = details.episodes.last().map(|e| e.number);
     let finished = details.status.as_deref() == Some("Finalizado");
     let _ = st.store.write(|d| {
+        if let Some(img) = &details.image {
+            d.covers.insert(slug.clone(), img.clone());
+        }
         if let Some(p) = d.progress.get_mut(&slug) {
             if finished {
                 p.total_episodes = total;
@@ -434,22 +563,45 @@ async fn episode(st: AppState<'_>, slug: String, episode: u32) -> Res<EpisodeSer
 
 #[derive(Serialize)]
 struct Playable {
+    /// URL por el servidor local 127.0.0.1.
     url: String,
+    /// Ruta `/s/…` para el protocolo interno `stream:` (vacía en los embed).
+    path: String,
     kind: StreamKind,
     via: String,
     original: String,
 }
 
+/// Resuelve un servidor. Con `rd = true` sólo se usa Real-Debrid.
 #[tauri::command]
-async fn resolve(st: AppState<'_>, url: String, slug: Option<String>, episode: Option<u32>) -> Res<Playable> {
+async fn resolve(st: AppState<'_>, url: String, slug: Option<String>, episode: Option<u32>, rd: Option<bool>) -> Res<Playable> {
     let cfg = st.resolver_cfg().await;
-    let referer = match (slug, episode) {
-        (Some(s), Some(e)) => Some(st.jk.read().await.episode_url(&s, e)),
-        _ => None,
+    let stream = if rd.unwrap_or(false) {
+        if cfg.realdebrid.is_none() {
+            return Err("Real-Debrid no está vinculado o no está activado".into());
+        }
+        resolver::resolve_rd(&cfg, &url).await.map_err(|e| format!("{e:#}"))?
+    } else {
+        let mut cfg = cfg;
+        cfg.realdebrid = None;
+        let referer = match (slug, episode) {
+            (Some(s), Some(e)) => Some(st.jk.read().await.episode_url(&s, e)),
+            _ => None,
+        };
+        resolver::resolve(&st.http, &cfg, &url, referer.as_deref()).await.map_err(|e| format!("{e:#}"))?
     };
-    let stream = resolver::resolve(&st.http, &cfg, &url, referer.as_deref()).await.map_err(|e| format!("{e:#}"))?;
-    let local = st.proxy.register(&stream).await;
-    Ok(Playable { url: local, kind: stream.kind, via: stream.via, original: stream.url })
+    if stream.kind == StreamKind::Embed {
+        return Ok(Playable { url: stream.url.clone(), path: String::new(), kind: stream.kind, via: stream.via, original: stream.url });
+    }
+    let path = st.proxy.register_path(&stream).await;
+    let local = format!("http://127.0.0.1:{}{path}", st.proxy.port());
+    Ok(Playable { url: local, path, kind: stream.kind, via: stream.via, original: stream.url })
+}
+
+#[tauri::command]
+async fn rd_enabled(st: AppState<'_>) -> Res<bool> {
+    let s = st.store.settings();
+    Ok(s.realdebrid_enabled && (st.store.read(|d| d.realdebrid_auth.is_some()) || !s.realdebrid_token.trim().is_empty()))
 }
 
 // ============================================================ progreso y lista
@@ -571,7 +723,9 @@ async fn trakt_status(st: AppState<'_>) -> Res<Value> {
     let s = st.store.settings();
     let tokens = st.store.read(|d| d.trakt_tokens.clone());
     Ok(json!({
-        "configured": !s.trakt.client_id.is_empty() && !s.trakt.client_secret.is_empty(),
+        "configured": !st.trakt_creds().0.is_empty(),
+        "builtin": builtin_trakt().is_some(),
+        "custom": !s.trakt.client_id.trim().is_empty(),
         "connected": tokens.is_some(),
         "username": tokens.and_then(|t| t.username),
     }))
@@ -753,7 +907,7 @@ struct SeriesView {
 #[tauri::command]
 async fn series(st: AppState<'_>, slug: String, title: String, kind: Option<String>, related: Vec<AnimeCard>, episode_count: u32) -> Res<SeriesView> {
     let s = st.store.settings();
-    let has_source = (!s.trakt.client_id.is_empty()) || !s.tmdb_api_key.trim().is_empty();
+    let has_source = !st.trakt_creds().0.is_empty() || !s.tmdb_api_key.trim().is_empty();
     let is_movie = kind.as_deref().map(|k| k.to_lowercase().contains("pel")).unwrap_or(false);
     let mut link = st.link_for(&slug);
     if link.is_none() && has_source {
@@ -865,6 +1019,128 @@ async fn trakt_trending(st: AppState<'_>) -> Res<Vec<trakt::TrendingItem>> {
     st.trakt_client().map_err(e2s)?.trending_anime().await.map_err(|e| format!("{e:#}"))
 }
 
+// ============================================================ configurar desde el móvil
+
+#[tauri::command]
+async fn phone_setup_start(st: AppState<'_>) -> Res<Value> {
+    let s = st.store.settings();
+    let has_rd = st.store.read(|d| d.realdebrid_auth.is_some()) || !s.realdebrid_token.is_empty();
+    let builtin = builtin_trakt().is_some();
+    let fields = vec![
+        setup_server::Field {
+            key: "trakt_client_id",
+            label: "Trakt: Client ID",
+            help: if builtin { "Opcional: la app ya trae uno. Sólo si quieres usar tu propia app de Trakt (Redirect URI: urn:ietf:wg:oauth:2.0:oob)." } else { "Crea una app en Trakt (Redirect URI: urn:ietf:wg:oauth:2.0:oob) y copia su Client ID." },
+            link: Some("https://trakt.tv/oauth/applications/new"),
+            is_set: !s.trakt.client_id.is_empty(),
+        },
+        setup_server::Field { key: "trakt_client_secret", label: "Trakt: Client Secret (opcional)", help: "Sólo si tu app de Trakt lo muestra.", link: None, is_set: !s.trakt.client_secret.is_empty() },
+        setup_server::Field { key: "tmdb_api_key", label: "TMDB: API key o token de lectura", help: "Capturas y sinopsis de los episodios en español.", link: Some("https://www.themoviedb.org/settings/api"), is_set: !s.tmdb_api_key.is_empty() },
+        setup_server::Field { key: "realdebrid_token", label: "Real-Debrid: token de API", help: "Alternativa a vincular con QR. Activa Real-Debrid al guardarlo.", link: Some("https://real-debrid.com/apitoken"), is_set: has_rd },
+        setup_server::Field { key: "remote_resolver_url", label: "Resolutor yt-dlp en el PC (URL)", help: "Para Android TV: p. ej. http://192.168.1.20:7878", link: None, is_set: !s.remote_resolver_url.is_empty() },
+        setup_server::Field { key: "remote_resolver_token", label: "Resolutor: token (opcional)", help: "El mismo que pasaste a ani-resolver con --token.", link: None, is_set: !s.remote_resolver_token.is_empty() },
+    ];
+    let core = st.inner().clone();
+    let on_save: setup_server::OnSave = Arc::new(move |vals: HashMap<String, String>| {
+        let core = core.clone();
+        let _ = core.store.write(|d| {
+            let s = &mut d.settings;
+            for (k, v) in &vals {
+                match k.as_str() {
+                    "trakt_client_id" => s.trakt.client_id = v.clone(),
+                    "trakt_client_secret" => s.trakt.client_secret = v.clone(),
+                    "tmdb_api_key" => s.tmdb_api_key = v.clone(),
+                    "realdebrid_token" => {
+                        s.realdebrid_token = v.clone();
+                        s.realdebrid_enabled = true;
+                    }
+                    "remote_resolver_url" => s.remote_resolver_url = v.clone(),
+                    "remote_resolver_token" => s.remote_resolver_token = v.clone(),
+                    _ => {}
+                }
+            }
+        });
+        if vals.contains_key("realdebrid_token") {
+            if let Ok(mut g) = core.rd_domains.try_lock() {
+                *g = None;
+            }
+        }
+        core.setup_saves.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    });
+    let server = setup_server::start(fields, on_save, 10).await.map_err(|e| format!("{e:#}"))?;
+    let url = server.url.clone();
+    let qr = trakt::qr_svg(&url).map_err(e2s)?;
+    *st.setup.lock().await = Some(server);
+    Ok(json!({ "url": url, "qr_svg": qr, "saves": st.setup_saves.load(std::sync::atomic::Ordering::SeqCst), "lan": setup_server::lan_ip().is_some() }))
+}
+
+#[tauri::command]
+async fn phone_setup_poll(st: AppState<'_>) -> Res<u32> {
+    Ok(st.setup_saves.load(std::sync::atomic::Ordering::SeqCst))
+}
+
+#[tauri::command]
+async fn phone_setup_stop(st: AppState<'_>) -> Res<()> {
+    if let Some(s) = st.setup.lock().await.take() {
+        s.stop();
+    }
+    Ok(())
+}
+
+// ============================================================ protocolo stream:
+
+fn http_response(status: u16, headers: Vec<(String, String)>, body: Vec<u8>) -> tauri::http::Response<Vec<u8>> {
+    let mut b = tauri::http::Response::builder()
+        .status(status)
+        .header("Access-Control-Allow-Origin", "*")
+        .header("Access-Control-Allow-Headers", "*")
+        .header("Access-Control-Expose-Headers", "Content-Length, Content-Range, Accept-Ranges");
+    for (k, v) in headers {
+        b = b.header(k, v);
+    }
+    b.body(body).unwrap_or_else(|_| tauri::http::Response::new(Vec::new()))
+}
+
+/// `stream://localhost/s/{id}?u=…` (vídeo) y `/img?u=…` (imágenes), servidos
+/// dentro de la propia WebView: no dependen de abrir un puerto local.
+async fn handle_stream(core: Arc<Core>, req: tauri::http::Request<Vec<u8>>) -> tauri::http::Response<Vec<u8>> {
+    if req.method() == tauri::http::Method::OPTIONS {
+        return http_response(204, vec![("Access-Control-Allow-Methods".into(), "GET, OPTIONS".into())], Vec::new());
+    }
+    let path = req.uri().path().to_string();
+    let query = req.uri().query().unwrap_or("");
+    let u = url::form_urlencoded::parse(query.as_bytes()).find(|(k, _)| k == "u").map(|(_, v)| v.into_owned()).unwrap_or_default();
+    if u.is_empty() {
+        return http_response(400, vec![], b"falta u".to_vec());
+    }
+    if path == "/img" {
+        let (status, ct, body) = core.image(&u).await;
+        return http_response(status, vec![("Content-Type".into(), ct), ("Cache-Control".into(), "max-age=604800".into())], body);
+    }
+    if let Some(id) = path.strip_prefix("/s/") {
+        let range = req.headers().get("range").and_then(|v| v.to_str().ok()).map(str::to_string);
+        let b = core.proxy.fetch_buffered(id, &u, range.as_deref()).await;
+        return http_response(b.status, b.headers, b.body);
+    }
+    http_response(404, vec![], Vec::new())
+}
+
+/// Carpeta de datos: en Windows, `datos` junto al ejecutable (portable).
+fn data_dir_for(app: &tauri::App) -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.join("datos"))) {
+            let probe = dir.join(".escritura");
+            if std::fs::create_dir_all(&dir).is_ok() && std::fs::write(&probe, b"ok").is_ok() {
+                let _ = std::fs::remove_file(&probe);
+                return dir;
+            }
+            tracing::warn!("no se puede escribir en {}; se usa la carpeta de usuario", dir.display());
+        }
+    }
+    app.path().app_data_dir().unwrap_or_else(|_| PathBuf::from("datos"))
+}
+
 // ============================================================ arranque
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -875,9 +1151,20 @@ pub fn run() {
 
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .register_asynchronous_uri_scheme_protocol("stream", |ctx, req, responder| {
+            let Some(core) = ctx.app_handle().try_state::<Arc<Core>>().map(|s| s.inner().clone()) else {
+                responder.respond(http_response(503, vec![], b"iniciando".to_vec()));
+                return;
+            };
+            tauri::async_runtime::spawn(async move {
+                responder.respond(handle_stream(core, req).await);
+            });
+        })
         .setup(|app| {
-            let data_dir = app.path().app_data_dir().unwrap_or_else(|_| PathBuf::from("."));
+            let data_dir = data_dir_for(app);
             std::fs::create_dir_all(&data_dir)?;
+            #[cfg(windows)]
+            let data_dir_ui = data_dir.join("webview");
             let store = Store::open(&data_dir)?;
             let http = ani_core::http::build_client();
             let proxy = tauri::async_runtime::block_on(Proxy::start(ani_core::http::build_stream_client()))?;
@@ -890,6 +1177,8 @@ pub fn run() {
                 rd_device: Mutex::new(None),
                 rd_domains: Mutex::new(None),
                 eps_cache: Mutex::new(HashMap::new()),
+                setup: Mutex::new(None),
+                setup_saves: Arc::new(std::sync::atomic::AtomicU32::new(0)),
                 http,
                 proxy,
                 store,
@@ -905,6 +1194,16 @@ pub fn run() {
                 c.init_ytdlp().await;
             });
             app.manage(core);
+
+            // Ventana principal creada aquí para fijar la carpeta de datos de la WebView.
+            let conf = app.config().app.windows.first().cloned().ok_or("falta la ventana en tauri.conf.json")?;
+            #[allow(unused_mut)]
+            let mut wb = tauri::WebviewWindowBuilder::from_config(app.handle(), &conf)?;
+            #[cfg(windows)]
+            {
+                wb = wb.data_directory(data_dir_ui);
+            }
+            wb.build()?;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -944,6 +1243,10 @@ pub fn run() {
             rd_device_poll,
             rd_logout,
             trakt_trending,
+            rd_enabled,
+            phone_setup_start,
+            phone_setup_poll,
+            phone_setup_stop,
         ])
         .run(tauri::generate_context!())
         .expect("error al iniciar Ani");

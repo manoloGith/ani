@@ -40,7 +40,15 @@
       return { details: { ...c, banner: null, genres: ['Acción', 'Aventura', 'Fantasía'], aired: 'Oct 2024', studios: 'Studio Ejemplo', info: [], related: [], episodes: Array.from({ length: n }, (_, i) => ({ number: i + 1 })) }, progress: store.progress[s] || null, in_list: store.list.some((x) => x.slug === s), trakt_link: store.links[s] || null };
     },
     episode: ({ slug: s, episode }) => ({ slug: s, episode, title: null, has_next: true, has_prev: episode > 1, servers: [{ name: 'Desu', lang: 'JAP', url: 'x' }, { name: 'StreamWish', lang: 'JAP', url: 'y' }, { name: 'Mega', lang: 'LAT', url: 'z' }] }),
-    resolve: () => ({ url: 'test.mp4', kind: 'mp4', via: 'mock', original: 'test.mp4' }),
+    resolve: async ({ rd }) => {
+      await new Promise((r) => setTimeout(r, 400));
+      if (rd) throw 'streamwish.to no es compatible con Real-Debrid';
+      return { url: 'test.mp4', path: '', kind: 'mp4', via: 'yt-dlp', original: 'test.mp4' };
+    },
+    rd_enabled: () => true,
+    phone_setup_start: () => ({ url: 'http://192.168.1.34:51234/Xk3hR9aPq2LmZ7vB1cWd', qr_svg: handlers.trakt_device_start().qr_svg, saves: 0, lan: true }),
+    phone_setup_poll: () => 0,
+    phone_setup_stop: () => null,
     save_progress: ({ card: c, episode, position, duration }) => {
       const p = store.progress[c.slug] || (store.progress[c.slug] = { card: c, episodes: {} });
       p.last_episode = episode; p.updated = Date.now();
@@ -60,7 +68,7 @@
     ytdlp_status: () => ({ supported: true, path: 'C:\\Users\\manolo\\AppData\\Roaming\\com.manolo.ani\\yt-dlp.exe', version: '2026.12.01', last_update: 0 }),
     ytdlp_install: () => '2026.12.01', ytdlp_update: () => 'yt-dlp is up to date',
     scraper_update: () => 'ya tienes la última versión (1)', scraper_reset: () => null,
-    trakt_status: () => ({ configured: true, connected: !!store.trakt, username: store.trakt ? 'manolo' : null }),
+    trakt_status: () => ({ configured: true, builtin: true, custom: false, connected: !!store.trakt, username: store.trakt ? 'manolo' : null }),
     trakt_device_start: () => ({ user_code: 'A1B2C3D4', verification_url: 'https://trakt.tv/activate', link: 'https://trakt.tv/activate/A1B2C3D4', qr_svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 29 29"><rect width="29" height="29" fill="#fff"/>' + Array.from({ length: 300 }, (_, i) => `<rect x="${(i * 7) % 25 + 2}" y="${Math.floor(i * 7 / 25) % 25 + 2}" width="1" height="1"/>`).join('') + '<rect x="2" y="2" width="7" height="7"/><rect x="20" y="2" width="7" height="7"/><rect x="2" y="20" width="7" height="7"/></svg>', expires_in: 600, interval: 5 }),
     trakt_device_poll: () => ({ status: 'pending' }),
     trakt_logout: () => { store.trakt = false; persist(); },
@@ -82,6 +90,6 @@
     trakt_calendar: () => [{ first_aired: new Date(Date.now() + 86400000).toISOString(), show_title: 'Frieren', show_trakt_id: 9, season: 2, number: 3, episode_title: 'x' }],
     trakt_trending: () => all.slice(0, 10).map((c, i) => ({ title: c.title, year: 2025, trakt_id: 100 + i, watchers: 50 - i })),
   };
-  window.__TAURI__ = { core: { invoke: (cmd, args) => (handlers[cmd] ? delay(handlers[cmd](args || {})) : Promise.reject('mock: ' + cmd)) } };
+  window.__TAURI__ = { core: { invoke: async (cmd, args) => { if (!handlers[cmd]) throw 'mock: ' + cmd; return delay(await handlers[cmd](args || {})); } } };
   window.__ANI_MOCK__ = true;
 })();

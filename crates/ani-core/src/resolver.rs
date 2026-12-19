@@ -4,7 +4,9 @@
 //! 1. Reproductores propios de jkanime: extractor nativo.
 //! 2. Resto de hosts: yt-dlp (si está disponible), resolutor remoto (si está
 //!    configurado; útil en Android) y extractor nativo genérico.
-//! 3. Si todo falla se devuelve un stream `Embed` para mostrar el reproductor
+//! 3. Real-Debrid va aparte (`resolve_rd`): el reproductor lo prueba primero
+//!    con todos los servidores y después recurre a este orden.
+//! 4. Si todo falla se devuelve un stream `Embed` para mostrar el reproductor
 //!    del host en un iframe.
 
 use std::collections::HashMap;
@@ -100,17 +102,6 @@ pub async fn resolve(client: &reqwest::Client, cfg: &ResolverConfig, url: &str, 
     };
 
     let mut errors = Vec::new();
-    if let Some(rd) = cfg.realdebrid.as_ref().filter(|_| cfg.mode != ResolveMode::Embed && !cfg.is_own_player(url)) {
-        if cfg.rd_domains.is_empty() || crate::realdebrid::host_supported(url, &cfg.rd_domains) {
-            match rd.unrestrict(url).await {
-                Ok(s) => return Ok(s),
-                Err(e) => {
-                    tracing::info!("Real-Debrid no pudo con {url}: {e:#}");
-                    errors.push(format!("Real-Debrid: {e}"));
-                }
-            }
-        }
-    }
     for step in steps {
         let r = match step {
             Step::Native => native(client, url, &referer, cfg).await,
@@ -136,6 +127,20 @@ pub async fn resolve(client: &reqwest::Client, cfg: &ResolverConfig, url: &str, 
         via: if errors.is_empty() { "embed".into() } else { format!("embed ({})", errors.join(" | ")) },
         title: None,
     })
+}
+
+/// Intenta el enlace sólo a través de Real-Debrid (fase 1 del reproductor).
+pub async fn resolve_rd(cfg: &ResolverConfig, url: &str) -> Result<Stream> {
+    let rd = cfg.realdebrid.as_ref().ok_or_else(|| anyhow!("Real-Debrid no está vinculado"))?;
+    if cfg.is_own_player(url) {
+        bail!("reproductor propio de la web, Real-Debrid no lo admite");
+    }
+    let link = crate::realdebrid::normalize_link(url);
+    if !cfg.rd_domains.is_empty() && !crate::realdebrid::host_supported(&link, &cfg.rd_domains) {
+        let host = url::Url::parse(&link).ok().and_then(|u| u.host_str().map(str::to_string)).unwrap_or_default();
+        bail!("{host} no es compatible con Real-Debrid");
+    }
+    rd.unrestrict(&link).await
 }
 
 async fn remote(client: &reqwest::Client, cfg: &ResolverConfig, url: &str, referer: &str) -> Result<Stream> {
