@@ -32,7 +32,7 @@ pub enum ResolveMode {
     Embed,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct ResolverConfig {
     pub mode: ResolveMode,
     pub ytdlp: Option<PathBuf>,
@@ -43,6 +43,9 @@ pub struct ResolverConfig {
     pub own_markers: Vec<String>,
     pub nozomi_redirect: String,
     pub nozomi_api: String,
+    /// Real-Debrid (opcional): se intenta primero con los hosts compatibles.
+    pub realdebrid: Option<crate::realdebrid::RealDebrid>,
+    pub rd_domains: Vec<String>,
 }
 
 impl ResolverConfig {
@@ -97,6 +100,17 @@ pub async fn resolve(client: &reqwest::Client, cfg: &ResolverConfig, url: &str, 
     };
 
     let mut errors = Vec::new();
+    if let Some(rd) = cfg.realdebrid.as_ref().filter(|_| cfg.mode != ResolveMode::Embed && !cfg.is_own_player(url)) {
+        if cfg.rd_domains.is_empty() || crate::realdebrid::host_supported(url, &cfg.rd_domains) {
+            match rd.unrestrict(url).await {
+                Ok(s) => return Ok(s),
+                Err(e) => {
+                    tracing::info!("Real-Debrid no pudo con {url}: {e:#}");
+                    errors.push(format!("Real-Debrid: {e}"));
+                }
+            }
+        }
+    }
     for step in steps {
         let r = match step {
             Step::Native => native(client, url, &referer, cfg).await,

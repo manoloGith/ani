@@ -272,3 +272,37 @@ body.kbd .p-progress:focus .p-knob { box-shadow: 0 0 0 4px #fff; width: 22px; he
 .cal-item .when { color: var(--accent2); font-weight: 700; min-width: 6.5em; }
 .field > .btn { justify-self: start; }
 .card:focus .ctitle { visibility: hidden; }
+
+/* ---------- lista de episodios (estilo Netflix) ---------- */
+.eplist { grid-column: 1 / -1; display: flex; flex-direction: column; gap: 4px; }
+.eprow {
+  display: grid; grid-template-columns: 2.4em clamp(150px, 19vw, 300px) 1fr; gap: clamp(10px, 1.6vw, 24px); align-items: center;
+  text-align: left; width: 100%; padding: 12px 14px; border: 0; border-bottom: 1px solid #23232b; border-radius: 10px;
+  background: transparent; cursor: pointer;
+}
+.eprow:last-child { border-bottom: 0; }
+.eprow.current { background: rgba(229,9,20,.08); }
+@media (hover: hover) { .eprow:hover { background: var(--bg2); } }
+body.kbd .eprow:focus { background: var(--bg3); box-shadow: var(--focus); }
+.epnum { font-size: 1.6em; font-weight: 700; color: var(--muted); text-align: center; }
+.eprow .thumb { position: relative; aspect-ratio: 16 / 9; border-radius: 6px; overflow: hidden; background: var(--bg3); }
+.eprow .thumb img { width: 100%; height: 100%; object-fit: cover; }
+.eprow .thumb.poster-fallback img { object-position: center 20%; filter: brightness(.7); }
+.eprow .thumb .ph { font-size: .8em; }
+.eprow .thumb .pbar { position: absolute; left: 0; right: 0; bottom: 0; height: 5px; background: rgba(255,255,255,.25); }
+.eprow .thumb .pbar i { display: block; height: 100%; background: var(--accent); }
+.eprow .thumb .seen { position: absolute; top: 6px; left: 6px; background: rgba(0,0,0,.75); color: var(--ok); font-weight: 700; font-size: .75em; padding: .1em .5em; border-radius: 4px; }
+.eprow .thumb .playico {
+  position: absolute; inset: 0; margin: auto; width: 2.4em; height: 2.4em; border-radius: 50%; display: grid; place-items: center;
+  background: rgba(0,0,0,.55); border: 2px solid #fff; opacity: 0; transition: opacity .15s;
+}
+body.kbd .eprow:focus .playico { opacity: 1; }
+@media (hover: hover) { .eprow:hover .playico { opacity: 1; } }
+.eprow.watched .eptitle { color: #bbb; }
+.epinfo { min-width: 0; }
+.eptitle { font-weight: 700; font-size: 1.05em; margin-bottom: .15em; }
+.epmeta { color: var(--muted); font-size: .85em; margin-bottom: .35em; }
+.epover { color: #ccc; font-size: .9em; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+body.mark-mode .eprow { outline: 1px dashed #555; }
+.chip[disabled] { opacity: .45; }
+@media (max-width: 720px) { .eprow { grid-template-columns: 1fr; } .epnum { display: none; } }

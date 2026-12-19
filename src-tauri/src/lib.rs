@@ -3,13 +3,17 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use std::collections::HashMap;
+
 use ani_core::jkanime::JkAnime;
+use ani_core::meta::{self, EpMeta, SeasonInfo, Tmdb};
 use ani_core::models::*;
 use ani_core::proxy::Proxy;
+use ani_core::realdebrid::{self, RdDevice, RealDebrid};
 use ani_core::resolver::{self, ResolverConfig};
 use ani_core::scraper_def::{self, ScraperDef};
 use ani_core::store::{AnimeProgress, ContinueItem, Settings, Store};
-use ani_core::trakt::{self, DeviceCode, PollResult, ScrobbleAction, Trakt, TraktLink};
+use ani_core::trakt::{self, DeviceCode, MediaKind, PollResult, ScrobbleAction, Trakt, TraktLink};
 use ani_core::ytdlp;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -31,6 +35,10 @@ pub struct Core {
     scraper_source: RwLock<String>,
     ytdlp: RwLock<Option<PathBuf>>,
     device: Mutex<Option<DeviceCode>>,
+    seasons_cache: Mutex<HashMap<String, Vec<SeasonInfo>>>,
+    rd_device: Mutex<Option<RdDevice>>,
+    rd_domains: Mutex<Option<Vec<String>>>,
+    eps_cache: Mutex<HashMap<String, Vec<EpMeta>>>,
 }
 
 type AppState<'a> = State<'a, Arc<Core>>;
@@ -48,7 +56,43 @@ impl Core {
         cfg.ytdlp = self.ytdlp.read().await.clone();
         cfg.remote_url = Some(s.remote_resolver_url.clone()).filter(|u| !u.trim().is_empty());
         cfg.remote_token = Some(s.remote_resolver_token.clone()).filter(|u| !u.trim().is_empty());
+        if s.realdebrid_enabled {
+            if let Some(rd) = self.rd_client().await {
+                let cached = self.rd_domains.lock().await.clone();
+                let domains = match cached {
+                    Some(d) => d,
+                    None => {
+                        let d = rd.domains().await.unwrap_or_default();
+                        if !d.is_empty() {
+                            *self.rd_domains.lock().await = Some(d.clone());
+                        }
+                        d
+                    }
+                };
+                cfg.realdebrid = Some(rd);
+                cfg.rd_domains = domains;
+            }
+        }
         cfg
+    }
+
+    /// Cliente de Real-Debrid con token vigente (QR) o el token de API manual.
+    async fn rd_client(&self) -> Option<RealDebrid> {
+        if let Some(auth) = self.store.read(|d| d.realdebrid_auth.clone()) {
+            let auth = match realdebrid::ensure_fresh(&self.http, &auth).await {
+                Ok(Some(fresh)) => {
+                    let _ = self.store.write(|d| d.realdebrid_auth = Some(fresh.clone()));
+                    fresh
+                }
+                Ok(None) => auth,
+                Err(e) => {
+                    tracing::warn!("Real-Debrid: no se pudo renovar el token: {e:#}");
+                    auth
+                }
+            };
+            return RealDebrid::new(self.http.clone(), &auth.access_token);
+        }
+        RealDebrid::new(self.http.clone(), &self.store.settings().realdebrid_token)
     }
 
     fn trakt_client(&self) -> anyhow::Result<Trakt> {
@@ -70,6 +114,117 @@ impl Core {
 
     fn link_for(&self, slug: &str) -> Option<TraktLink> {
         self.store.read(|d| d.trakt_links.get(slug).cloned())
+    }
+
+    fn tmdb(&self) -> Option<Tmdb> {
+        Tmdb::new(self.http.clone(), &self.store.settings().tmdb_api_key)
+    }
+
+    fn meta_key(link: &TraktLink) -> String {
+        if link.trakt_id > 0 { format!("trakt:{}", link.trakt_id) } else { format!("tmdb:{}", link.tmdb.unwrap_or(0)) }
+    }
+
+    /// Temporadas de la serie vinculada (TMDB si hay clave, si no Trakt).
+    async fn seasons_for(&self, link: &TraktLink) -> Vec<SeasonInfo> {
+        if link.kind == MediaKind::Movie {
+            return vec![];
+        }
+        let key = Self::meta_key(link);
+        if let Some(v) = self.seasons_cache.lock().await.get(&key) {
+            return v.clone();
+        }
+        let mut out = Vec::new();
+        if let (Some(t), Some(id)) = (self.tmdb(), link.tmdb) {
+            match t.seasons(id).await {
+                Ok(v) => out = v,
+                Err(e) => tracing::warn!("TMDB temporadas: {e:#}"),
+            }
+        }
+        if out.is_empty() && link.trakt_id > 0 {
+            if let Ok(t) = self.trakt_client() {
+                match t.seasons(link.trakt_id).await {
+                    Ok(v) => out = v,
+                    Err(e) => tracing::warn!("Trakt temporadas: {e:#}"),
+                }
+            }
+        }
+        if !out.is_empty() {
+            self.seasons_cache.lock().await.insert(key, out.clone());
+        }
+        out
+    }
+
+    async fn season_eps(&self, link: &TraktLink, season: u32) -> Vec<EpMeta> {
+        let key = format!("{}:{season}", Self::meta_key(link));
+        if let Some(v) = self.eps_cache.lock().await.get(&key) {
+            return v.clone();
+        }
+        let mut out = Vec::new();
+        if let (Some(t), Some(id)) = (self.tmdb(), link.tmdb) {
+            match t.season(id, season).await {
+                Ok(v) => out = v,
+                Err(e) => tracing::warn!("TMDB temporada: {e:#}"),
+            }
+        }
+        if out.is_empty() && link.trakt_id > 0 {
+            if let Ok(t) = self.trakt_client() {
+                match t.season_episodes(link.trakt_id, season, "es").await {
+                    Ok(v) => out = v,
+                    Err(e) => tracing::warn!("Trakt episodios: {e:#}"),
+                }
+            }
+        }
+        if !out.is_empty() {
+            self.eps_cache.lock().await.insert(key, out.clone());
+        }
+        out
+    }
+
+    /// Busca la serie en Trakt (o TMDB) y crea un vínculo automático.
+    async fn auto_link(&self, slug: &str, title: &str, is_movie: bool) -> Option<TraktLink> {
+        let base = meta::base_title(title);
+        let season = meta::guess_season(title);
+        let mut link = None;
+        if let Ok(t) = self.trakt_client() {
+            if let Ok(items) = t.search(&base).await {
+                let want = if is_movie { MediaKind::Movie } else { MediaKind::Show };
+                if let Some(it) = items.iter().find(|i| i.kind == want).or(items.first()) {
+                    link = Some(TraktLink {
+                        kind: it.kind,
+                        trakt_id: it.trakt_id,
+                        trakt_slug: it.slug.clone(),
+                        title: it.title.clone(),
+                        year: it.year,
+                        season,
+                        episode_offset: 0,
+                        tmdb: it.tmdb,
+                        absolute: false,
+                        auto: true,
+                    });
+                }
+            }
+        }
+        if link.is_none() && !is_movie {
+            if let Some(tm) = self.tmdb() {
+                if let Ok(r) = tm.search_tv(&base).await {
+                    if let Some((id, name, year)) = r.into_iter().next() {
+                        link = Some(TraktLink { kind: MediaKind::Show, trakt_id: 0, trakt_slug: None, title: name, year, season, episode_offset: 0, tmdb: Some(id), absolute: false, auto: true });
+                    }
+                }
+            }
+        }
+        if let Some(l) = &link {
+            let _ = self.store.write(|d| {
+                d.trakt_links.insert(slug.to_string(), l.clone());
+            });
+        }
+        link
+    }
+
+    /// (temporada, episodio) de la serie para el episodio `n` de jkanime.
+    async fn map_ep(&self, link: &TraktLink, n: u32) -> (u32, u32) {
+        let seasons = if link.absolute { self.seasons_for(link).await } else { vec![] };
+        meta::map_episode(link, &seasons, n)
     }
 
     async fn set_scraper(&self, def: ScraperDef, source: &str) {
@@ -308,7 +463,8 @@ async fn save_progress(st: AppState<'_>, card: AnimeCard, episode: u32, position
             let core = st.inner().clone();
             tokio::spawn(async move {
                 if let Ok((t, tok)) = core.trakt_auth().await {
-                    if let Err(e) = t.add_history(&tok, &link, &[episode]).await {
+                    let ep = core.map_ep(&link, episode).await;
+                    if let Err(e) = t.add_history(&tok, &link, &[ep]).await {
                         tracing::warn!("Trakt historial: {e:#}");
                     }
                 }
@@ -324,7 +480,11 @@ async fn set_watched(st: AppState<'_>, card: AnimeCard, episodes: Vec<u32>, watc
     if sync_trakt.unwrap_or(true) {
         if let Some(link) = st.link_for(&card.slug) {
             if let Ok((t, tok)) = st.trakt_auth().await {
-                let r = if watched { t.add_history(&tok, &link, &episodes).await } else { t.remove_history(&tok, &link, &episodes).await };
+                let mut eps = Vec::new();
+                for e in &episodes {
+                    eps.push(st.map_ep(&link, *e).await);
+                }
+                let r = if watched { t.add_history(&tok, &link, &eps).await } else { t.remove_history(&tok, &link, &eps).await };
                 r.map_err(|e| format!("Guardado en local, pero Trakt falló: {e:#}"))?;
             }
         }
@@ -484,7 +644,14 @@ async fn trakt_sync_anime(st: AppState<'_>, card: AnimeCard) -> Res<Option<Anime
         return Ok(None);
     }
     let (t, tok) = st.trakt_auth().await.map_err(|e| format!("{e:#}"))?;
-    let watched: Vec<u32> = t.watched_episodes(&tok, &link).await.map_err(|e| format!("{e:#}"))?.into_iter().collect();
+    let seasons = if link.absolute { st.seasons_for(&link).await } else { vec![] };
+    let watched: Vec<u32> = t
+        .watched_episodes(&tok, &link)
+        .await
+        .map_err(|e| format!("{e:#}"))?
+        .into_iter()
+        .filter_map(|(s, n)| if link.kind == MediaKind::Movie { Some(1) } else { meta::unmap_episode(&link, &seasons, s, n) })
+        .collect();
     if !watched.is_empty() {
         st.store.set_watched(&card, &watched, true).map_err(e2s)?;
     }
@@ -496,10 +663,195 @@ async fn trakt_scrobble(st: AppState<'_>, slug: String, episode: u32, action: Sc
     if !st.store.settings().trakt.scrobble {
         return Ok(false);
     }
-    let Some(link) = st.link_for(&slug) else { return Ok(false) };
+    let Some(link) = st.link_for(&slug).filter(|l| l.trakt_id > 0) else { return Ok(false) };
     let (t, tok) = st.trakt_auth().await.map_err(|e| format!("{e:#}"))?;
-    t.scrobble(&tok, action, &link, episode, progress).await.map_err(|e| format!("{e:#}"))?;
+    let ep = st.map_ep(&link, episode).await;
+    t.scrobble(&tok, action, &link, ep, progress).await.map_err(|e| format!("{e:#}"))?;
     Ok(true)
+}
+
+// ============================================================ Real-Debrid
+
+#[tauri::command]
+async fn rd_status(st: AppState<'_>) -> Res<Value> {
+    let s = st.store.settings();
+    let linked_qr = st.store.read(|d| d.realdebrid_auth.is_some());
+    let Some(rd) = st.rd_client().await else {
+        return Ok(json!({ "enabled": s.realdebrid_enabled, "connected": false }));
+    };
+    match rd.user().await {
+        Ok(u) => Ok(json!({ "enabled": s.realdebrid_enabled, "connected": true, "via_qr": linked_qr, "username": u.username, "premium": u.premium, "expiration": u.expiration })),
+        Err(e) => Ok(json!({ "enabled": s.realdebrid_enabled, "connected": false, "error": format!("{e:#}") })),
+    }
+}
+
+#[tauri::command]
+async fn rd_device_start(st: AppState<'_>) -> Res<Value> {
+    let dc = realdebrid::device_start(&st.http).await.map_err(|e| format!("{e:#}"))?;
+    let link = dc.direct_verification_url.clone().unwrap_or_else(|| dc.verification_url.clone());
+    let qr = trakt::qr_svg(&link).map_err(e2s)?;
+    let out = json!({ "user_code": dc.user_code, "verification_url": dc.verification_url, "link": link, "qr_svg": qr, "expires_in": dc.expires_in, "interval": dc.interval });
+    *st.rd_device.lock().await = Some(dc);
+    Ok(out)
+}
+
+#[tauri::command]
+async fn rd_device_poll(st: AppState<'_>) -> Res<Value> {
+    let dc = st.rd_device.lock().await.clone().ok_or("no hay vinculación en curso")?;
+    match realdebrid::device_poll(&st.http, &dc.device_code).await.map_err(|e| format!("{e:#}"))? {
+        Some(mut auth) => {
+            if let Some(rd) = RealDebrid::new(st.http.clone(), &auth.access_token) {
+                auth.username = rd.user().await.ok().map(|u| u.username);
+            }
+            let username = auth.username.clone();
+            st.store
+                .write(|d| {
+                    d.realdebrid_auth = Some(auth);
+                    d.settings.realdebrid_enabled = true;
+                })
+                .map_err(e2s)?;
+            *st.rd_device.lock().await = None;
+            *st.rd_domains.lock().await = None;
+            Ok(json!({ "status": "done", "username": username }))
+        }
+        None => Ok(json!({ "status": "pending" })),
+    }
+}
+
+#[tauri::command]
+async fn rd_logout(st: AppState<'_>) -> Res<()> {
+    *st.rd_domains.lock().await = None;
+    st.store
+        .write(|d| {
+            d.realdebrid_auth = None;
+            d.settings.realdebrid_token.clear();
+            d.settings.realdebrid_enabled = false;
+        })
+        .map_err(e2s)
+}
+
+#[derive(Serialize)]
+struct SeasonView {
+    number: u32,
+    name: Option<String>,
+    episode_count: u32,
+    poster: Option<String>,
+    /// Entrada de jkanime que contiene esta temporada (si se conoce).
+    slug: Option<String>,
+}
+
+#[derive(Serialize)]
+struct SeriesView {
+    link: Option<TraktLink>,
+    absolute: bool,
+    current_season: Option<u32>,
+    seasons: Vec<SeasonView>,
+    has_meta_source: bool,
+}
+
+/// Temporadas de la serie a la que pertenece esta entrada de jkanime.
+#[tauri::command]
+async fn series(st: AppState<'_>, slug: String, title: String, kind: Option<String>, related: Vec<AnimeCard>, episode_count: u32) -> Res<SeriesView> {
+    let s = st.store.settings();
+    let has_source = (!s.trakt.client_id.is_empty()) || !s.tmdb_api_key.trim().is_empty();
+    let is_movie = kind.as_deref().map(|k| k.to_lowercase().contains("pel")).unwrap_or(false);
+    let mut link = st.link_for(&slug);
+    if link.is_none() && has_source {
+        link = st.auto_link(&slug, &title, is_movie).await;
+    }
+    let Some(mut link) = link else {
+        return Ok(SeriesView { link: None, absolute: false, current_season: None, seasons: vec![], has_meta_source: has_source });
+    };
+    let seasons = st.seasons_for(&link).await;
+    if link.auto && !link.absolute && link.season == 1 && meta::looks_absolute(&link, &seasons, episode_count) {
+        link.absolute = true;
+        let l = link.clone();
+        let _ = st.store.write(|d| {
+            d.trakt_links.insert(slug.clone(), l);
+        });
+    }
+
+    // Temporada → entrada de jkanime.
+    let mut by_season: HashMap<u32, String> = HashMap::new();
+    if link.absolute {
+        let mut acc = 0u32;
+        for s in seasons.iter().filter(|s| s.number >= link.season) {
+            if acc < episode_count {
+                by_season.insert(s.number, slug.clone());
+            }
+            acc += s.episode_count;
+        }
+    } else {
+        by_season.insert(link.season, slug.clone());
+        let same = |l: &TraktLink| (link.trakt_id > 0 && l.trakt_id == link.trakt_id) || (link.trakt_id == 0 && l.tmdb.is_some() && l.tmdb == link.tmdb);
+        for (sl, l) in st.store.read(|d| d.trakt_links.clone()) {
+            if same(&l) && !l.absolute {
+                by_season.entry(l.season).or_insert(sl);
+            }
+        }
+        // Otras temporadas en jkanime: relacionados y búsqueda por el título base.
+        let base = meta::base_title(&title).to_lowercase();
+        let mut cands: Vec<AnimeCard> = related;
+        let jk = st.jk.read().await.clone();
+        if let Ok(p) = jk.search(&meta::base_title(&title), 1).await {
+            cands.extend(p.items);
+        }
+        for c in cands {
+            if c.slug == slug || c.title.is_empty() {
+                continue;
+            }
+            let k = c.kind.as_deref().unwrap_or("").to_lowercase();
+            if k.contains("pel") || k.contains("ova") || k.contains("especial") {
+                continue;
+            }
+            if meta::base_title(&c.title).to_lowercase() == base {
+                by_season.entry(meta::guess_season(&c.title)).or_insert(c.slug);
+            }
+        }
+    }
+
+    let mut out: Vec<SeasonView> = seasons
+        .iter()
+        .map(|s| SeasonView { number: s.number, name: s.name.clone(), episode_count: s.episode_count, poster: s.poster.clone(), slug: by_season.get(&s.number).cloned() })
+        .collect();
+    if out.is_empty() && link.kind == MediaKind::Show {
+        let mut keys: Vec<u32> = by_season.keys().copied().collect();
+        keys.sort_unstable();
+        out = keys.into_iter().map(|n| SeasonView { number: n, name: None, episode_count: 0, poster: None, slug: by_season.get(&n).cloned() }).collect();
+    }
+    Ok(SeriesView { absolute: link.absolute, current_season: (link.kind == MediaKind::Show).then_some(link.season), seasons: out, has_meta_source: has_source, link: Some(link) })
+}
+
+#[derive(Serialize)]
+struct EpisodeMetaView {
+    /// Número de episodio en jkanime.
+    jk: u32,
+    season: u32,
+    number: u32,
+    title: Option<String>,
+    overview: Option<String>,
+    still: Option<String>,
+    runtime: Option<u32>,
+    air_date: Option<String>,
+}
+
+/// Títulos, sinopsis y capturas de los episodios de una temporada.
+#[tauri::command]
+async fn episodes_meta(st: AppState<'_>, slug: String, season: Option<u32>) -> Res<Vec<EpisodeMetaView>> {
+    let Some(link) = st.link_for(&slug) else { return Ok(vec![]) };
+    if link.kind == MediaKind::Movie {
+        return Ok(vec![]);
+    }
+    let season = if link.absolute { season.unwrap_or(link.season) } else { link.season };
+    let seasons = if link.absolute { st.seasons_for(&link).await } else { vec![] };
+    let eps = st.season_eps(&link, season).await;
+    Ok(eps
+        .into_iter()
+        .filter_map(|e| {
+            let jk = meta::unmap_episode(&link, &seasons, e.season, e.number)?;
+            Some(EpisodeMetaView { jk, season: e.season, number: e.number, title: e.title, overview: e.overview, still: e.still, runtime: e.runtime, air_date: e.air_date })
+        })
+        .collect())
 }
 
 #[tauri::command]
@@ -534,6 +886,10 @@ pub fn run() {
                 scraper_source: RwLock::new("embebido".into()),
                 ytdlp: RwLock::new(None),
                 device: Mutex::new(None),
+                seasons_cache: Mutex::new(HashMap::new()),
+                rd_device: Mutex::new(None),
+                rd_domains: Mutex::new(None),
+                eps_cache: Mutex::new(HashMap::new()),
                 http,
                 proxy,
                 store,
@@ -581,6 +937,12 @@ pub fn run() {
             trakt_sync_anime,
             trakt_scrobble,
             trakt_calendar,
+            series,
+            episodes_meta,
+            rd_status,
+            rd_device_start,
+            rd_device_poll,
+            rd_logout,
             trakt_trending,
         ])
         .run(tauri::generate_context!())

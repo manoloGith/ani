@@ -66,6 +66,15 @@ pub struct TraktLink {
     /// Desplazamiento: episodio Trakt = episodio jkanime + offset.
     #[serde(default)]
     pub episode_offset: i32,
+    /// Id de TMDB (capturas y sinopsis en español).
+    #[serde(default)]
+    pub tmdb: Option<u64>,
+    /// Numeración absoluta: el episodio N de jkanime recorre todas las temporadas.
+    #[serde(default)]
+    pub absolute: bool,
+    /// Vinculado automáticamente (se puede corregir a mano).
+    #[serde(default)]
+    pub auto: bool,
 }
 
 fn one() -> u32 {
@@ -248,23 +257,24 @@ impl Trakt {
         Ok(out)
     }
 
-    fn item_body(link: &TraktLink, episode: u32) -> Value {
+    /// Cuerpo de un elemento (episodio `season`x`number` o película).
+    fn item_body(link: &TraktLink, season: u32, number: u32) -> Value {
         match link.kind {
             MediaKind::Movie => json!({ "movie": { "ids": { "trakt": link.trakt_id } } }),
-            MediaKind::Show => {
-                let n = (episode as i64 + link.episode_offset as i64).max(1);
-                json!({ "show": { "ids": { "trakt": link.trakt_id } }, "episode": { "season": link.season, "number": n } })
-            }
+            MediaKind::Show => json!({ "show": { "ids": { "trakt": link.trakt_id } }, "episode": { "season": season, "number": number } }),
         }
     }
 
-    pub async fn scrobble(&self, token: &str, action: ScrobbleAction, link: &TraktLink, episode: u32, progress: f64) -> Result<()> {
+    pub async fn scrobble(&self, token: &str, action: ScrobbleAction, link: &TraktLink, ep: (u32, u32), progress: f64) -> Result<()> {
+        if link.trakt_id == 0 {
+            return Ok(());
+        }
         let path = match action {
             ScrobbleAction::Start => "/scrobble/start",
             ScrobbleAction::Pause => "/scrobble/pause",
             ScrobbleAction::Stop => "/scrobble/stop",
         };
-        let mut body = Self::item_body(link, episode);
+        let mut body = Self::item_body(link, ep.0, ep.1);
         body["progress"] = json!(progress.clamp(0.0, 100.0));
         match self.send_json(self.req(reqwest::Method::POST, path, Some(token)).json(&body)).await {
             Ok(_) => Ok(()),
@@ -274,39 +284,48 @@ impl Trakt {
         }
     }
 
+    fn history_body(link: &TraktLink, eps: &[(u32, u32)]) -> Value {
+        match link.kind {
+            MediaKind::Movie => json!({ "movies": [{ "ids": { "trakt": link.trakt_id } }] }),
+            MediaKind::Show => {
+                let mut seasons: std::collections::BTreeMap<u32, Vec<Value>> = Default::default();
+                for (s, n) in eps {
+                    seasons.entry(*s).or_default().push(json!({ "number": n }));
+                }
+                let seasons: Vec<Value> = seasons.into_iter().map(|(s, e)| json!({ "number": s, "episodes": e })).collect();
+                json!({ "shows": [{ "ids": { "trakt": link.trakt_id }, "seasons": seasons }] })
+            }
+        }
+    }
+
     /// Marca como visto en el historial (sin scrobble).
-    pub async fn add_history(&self, token: &str, link: &TraktLink, episodes: &[u32]) -> Result<()> {
-        let body = match link.kind {
-            MediaKind::Movie => json!({ "movies": [{ "ids": { "trakt": link.trakt_id } }] }),
-            MediaKind::Show => {
-                let eps: Vec<Value> = episodes.iter().map(|e| json!({ "number": (*e as i64 + link.episode_offset as i64).max(1) })).collect();
-                json!({ "shows": [{ "ids": { "trakt": link.trakt_id }, "seasons": [{ "number": link.season, "episodes": eps }] }] })
-            }
-        };
-        self.send_json(self.req(reqwest::Method::POST, "/sync/history", Some(token)).json(&body)).await?;
+    pub async fn add_history(&self, token: &str, link: &TraktLink, eps: &[(u32, u32)]) -> Result<()> {
+        if link.trakt_id == 0 {
+            return Ok(());
+        }
+        self.send_json(self.req(reqwest::Method::POST, "/sync/history", Some(token)).json(&Self::history_body(link, eps))).await?;
         Ok(())
     }
 
-    pub async fn remove_history(&self, token: &str, link: &TraktLink, episodes: &[u32]) -> Result<()> {
-        let body = match link.kind {
-            MediaKind::Movie => json!({ "movies": [{ "ids": { "trakt": link.trakt_id } }] }),
-            MediaKind::Show => {
-                let eps: Vec<Value> = episodes.iter().map(|e| json!({ "number": (*e as i64 + link.episode_offset as i64).max(1) })).collect();
-                json!({ "shows": [{ "ids": { "trakt": link.trakt_id }, "seasons": [{ "number": link.season, "episodes": eps }] }] })
-            }
-        };
-        self.send_json(self.req(reqwest::Method::POST, "/sync/history/remove", Some(token)).json(&body)).await?;
+    pub async fn remove_history(&self, token: &str, link: &TraktLink, eps: &[(u32, u32)]) -> Result<()> {
+        if link.trakt_id == 0 {
+            return Ok(());
+        }
+        self.send_json(self.req(reqwest::Method::POST, "/sync/history/remove", Some(token)).json(&Self::history_body(link, eps))).await?;
         Ok(())
     }
 
-    /// Episodios (numeración jkanime) marcados como vistos en Trakt.
-    pub async fn watched_episodes(&self, token: &str, link: &TraktLink) -> Result<BTreeSet<u32>> {
+    /// Episodios (temporada, número) marcados como vistos en Trakt.
+    pub async fn watched_episodes(&self, token: &str, link: &TraktLink) -> Result<BTreeSet<(u32, u32)>> {
         let mut out = BTreeSet::new();
+        if link.trakt_id == 0 {
+            return Ok(out);
+        }
         match link.kind {
             MediaKind::Movie => {
                 let v = self.send_json(self.req(reqwest::Method::GET, &format!("/sync/history/movies/{}", link.trakt_id), Some(token))).await?;
                 if v.as_array().map(|a| !a.is_empty()).unwrap_or(false) {
-                    out.insert(1);
+                    out.insert((1, 1));
                 }
             }
             MediaKind::Show => {
@@ -314,16 +333,11 @@ impl Trakt {
                     .send_json(self.req(reqwest::Method::GET, &format!("/shows/{}/progress/watched", link.trakt_id), Some(token)).query(&[("hidden", "false"), ("specials", "false")]))
                     .await?;
                 for s in v.get("seasons").and_then(Value::as_array).cloned().unwrap_or_default() {
-                    if s.get("number").and_then(Value::as_u64) != Some(link.season as u64) {
-                        continue;
-                    }
+                    let Some(sn) = s.get("number").and_then(Value::as_u64) else { continue };
                     for e in s.get("episodes").and_then(Value::as_array).cloned().unwrap_or_default() {
                         if e.get("completed").and_then(Value::as_bool).unwrap_or(false) {
-                            if let Some(n) = e.get("number").and_then(Value::as_i64) {
-                                let jk = n - link.episode_offset as i64;
-                                if jk >= 1 {
-                                    out.insert(jk as u32);
-                                }
+                            if let Some(n) = e.get("number").and_then(Value::as_u64) {
+                                out.insert((sn as u32, n as u32));
                             }
                         }
                     }
@@ -331,6 +345,60 @@ impl Trakt {
             }
         }
         Ok(out)
+    }
+
+    /// Temporadas de una serie (sin especiales).
+    pub async fn seasons(&self, show_id: u64) -> Result<Vec<crate::meta::SeasonInfo>> {
+        let v = self.send_json(self.req(reqwest::Method::GET, &format!("/shows/{show_id}/seasons"), None).query(&[("extended", "full")])).await?;
+        Ok(v.as_array()
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|s| {
+                let number = s.get("number")?.as_u64()? as u32;
+                if number == 0 {
+                    return None;
+                }
+                Some(crate::meta::SeasonInfo {
+                    number,
+                    name: s.get("title").and_then(Value::as_str).map(str::to_string),
+                    episode_count: s.get("episode_count").and_then(Value::as_u64).unwrap_or(0) as u32,
+                    poster: None,
+                })
+            })
+            .collect())
+    }
+
+    /// Episodios de una temporada con títulos y sinopsis (en español si hay traducción).
+    pub async fn season_episodes(&self, show_id: u64, season: u32, lang: &str) -> Result<Vec<crate::meta::EpMeta>> {
+        let v = self
+            .send_json(self.req(reqwest::Method::GET, &format!("/shows/{show_id}/seasons/{season}"), None).query(&[("extended", "full"), ("translations", lang)]))
+            .await?;
+        Ok(v.as_array()
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|e| {
+                let number = e.get("number")?.as_u64()? as u32;
+                let tr = e.get("translations").and_then(Value::as_array).and_then(|t| t.iter().find(|x| x.get("language").and_then(Value::as_str) == Some(lang)).cloned());
+                let pick = |k: &str| {
+                    tr.as_ref()
+                        .and_then(|t| t.get(k).and_then(Value::as_str))
+                        .filter(|s| !s.trim().is_empty())
+                        .or_else(|| e.get(k).and_then(Value::as_str))
+                        .map(str::to_string)
+                };
+                Some(crate::meta::EpMeta {
+                    season,
+                    number,
+                    title: pick("title"),
+                    overview: pick("overview"),
+                    still: None,
+                    runtime: e.get("runtime").and_then(Value::as_u64).map(|r| r as u32),
+                    air_date: e.get("first_aired").and_then(Value::as_str).map(|d| d.chars().take(10).collect()),
+                })
+            })
+            .collect())
     }
 
     /// Próximos episodios de las series que sigues.
@@ -388,11 +456,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn episode_body_with_offset() {
-        let link = TraktLink { kind: MediaKind::Show, trakt_id: 5, trakt_slug: None, title: "x".into(), year: None, season: 2, episode_offset: -12 };
-        let b = Trakt::item_body(&link, 13);
-        assert_eq!(b["episode"]["season"], 2);
-        assert_eq!(b["episode"]["number"], 1);
+    fn history_grouped_by_season() {
+        let link = TraktLink { kind: MediaKind::Show, trakt_id: 5, trakt_slug: None, title: "x".into(), year: None, season: 2, episode_offset: -12, tmdb: None, absolute: false, auto: false };
+        let b = Trakt::history_body(&link, &[(2, 1), (2, 2), (3, 1)]);
+        assert_eq!(b["shows"][0]["seasons"][0]["number"], 2);
+        assert_eq!(b["shows"][0]["seasons"][0]["episodes"][1]["number"], 2);
+        assert_eq!(b["shows"][0]["seasons"][1]["number"], 3);
     }
 }
 

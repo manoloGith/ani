@@ -45,6 +45,12 @@ pub struct Settings {
     pub scraper_update_url: String,
     pub scraper_auto_update: bool,
     pub trakt: TraktSettings,
+    /// API key (v3) o token de lectura (v4) de TMDB: capturas y sinopsis en español.
+    pub tmdb_api_key: String,
+    /// Usar Real-Debrid como puente para los vídeos.
+    pub realdebrid_enabled: bool,
+    /// Token de API de real-debrid.com/apitoken (alternativa al QR).
+    pub realdebrid_token: String,
 }
 
 impl Default for Settings {
@@ -61,6 +67,9 @@ impl Default for Settings {
             scraper_update_url: DEFAULT_UPDATE_URL.into(),
             scraper_auto_update: true,
             trakt: TraktSettings::default(),
+            tmdb_api_key: String::new(),
+            realdebrid_enabled: false,
+            realdebrid_token: String::new(),
         }
     }
 }
@@ -91,6 +100,7 @@ pub struct Data {
     pub my_list: Vec<AnimeCard>,
     pub trakt_links: HashMap<String, TraktLink>,
     pub trakt_tokens: Option<TraktTokens>,
+    pub realdebrid_auth: Option<crate::realdebrid::RdAuth>,
     /// Marcas de tiempo de tareas periódicas (actualizaciones).
     pub last_ytdlp_update: i64,
     pub last_scraper_check: i64,

@@ -177,6 +177,11 @@ function moveFocus(dir) {
     if (score < bestScore) { bestScore = score; best = c; }
   }
   if (!best) return false;
+  // Al entrar en un grupo de temporadas/filtros, ve al seleccionado.
+  if ((dir === 'up' || dir === 'down') && best.closest('.ranges') && !cur.closest('.ranges')) {
+    const on = $('.chip.on', best.closest('.ranges'));
+    if (on && visible(on)) best = on;
+  }
   // Al entrar en otra fila, vuelve a la última carta enfocada en ella.
   if (dir === 'up' || dir === 'down') {
     const track = best.closest('.row-track');
@@ -630,9 +635,14 @@ async function renderAnime(slug, token) {
   let markMode = false;
   let range = 0;
   const RANGE = 100;
+  // Metadatos (temporadas, títulos, sinopsis y capturas).
+  let series = null;          // respuesta de `series`
+  let season = null;          // temporada mostrada (numeración absoluta)
+  const metaBySeason = new Map(); // temporada -> Map(jk -> meta)
+  const jkEp = new Map(d.episodes.map((e) => [e.number, e]));
 
-  const epsBox = h('div', { class: 'episodes' });
-  const rangesBox = h('div', { class: 'ranges' });
+  const epsBox = h('div', { class: 'eplist' });
+  const seasonsBox = h('div', { class: 'ranges' });
   const playBtn = btn('', () => {}, 'primary', { 'data-autofocus': true, dataset: { key: 'detail:play' } });
 
   const nextToWatch = () => {
@@ -647,28 +657,79 @@ async function renderAnime(slug, token) {
     return { ep: eps[0], t: 0 };
   };
 
+  const metaFor = (n) => {
+    for (const m of metaBySeason.values()) if (m.has(n)) return m.get(n);
+    return null;
+  };
+
   const drawPlay = () => {
     const n = nextToWatch();
     if (!n) { playBtn.textContent = 'Sin episodios'; playBtn.disabled = true; return; }
     playBtn.disabled = false;
-    playBtn.textContent = n.t > 5 ? `▶ Continuar episodio ${n.ep} (${fmtTime(n.t)})` : progress?.last_episode ? `▶ Ver episodio ${n.ep}` : `▶ Ver episodio ${n.ep}`;
+    const m = metaFor(n.ep);
+    const label = m && series?.seasons?.length > 1 ? `T${m.season}:E${m.number}` : `episodio ${n.ep}`;
+    playBtn.textContent = n.t > 5 ? `▶ Continuar ${label} (${fmtTime(n.t)})` : `▶ Ver ${label}`;
     playBtn.onclick = () => play(slug, n.ep, n.t);
   };
 
+  // Episodios visibles: por temporada (si hay metadatos absolutos) o por bloques de 100.
+  const visibleEpisodes = () => {
+    if (series?.absolute && season != null && metaBySeason.has(season)) {
+      const nums = [...metaBySeason.get(season).keys()].filter((n) => jkEp.has(n)).sort((a, b) => a - b);
+      return nums.map((n) => jkEp.get(n));
+    }
+    if (series?.absolute) return d.episodes.slice(range * RANGE, (range + 1) * RANGE);
+    return d.episodes.length > RANGE ? d.episodes.slice(range * RANGE, (range + 1) * RANGE) : d.episodes;
+  };
+
+  const drawSeasons = () => {
+    const chips = [];
+    const ss = series?.seasons || [];
+    if (ss.length > 1 || (series?.absolute && ss.length)) {
+      for (const s of ss) {
+        const isCur = series.absolute ? s.number === season : s.number === series.current_season;
+        const label = `Temporada ${s.number}`;
+        chips.push(h('button', {
+          class: `chip focusable${isCur ? ' on' : ''}`, type: 'button', dataset: { key: `season:${s.number}` },
+          disabled: !s.slug ? true : null,
+          title: s.name || label,
+          onclick: () => {
+            if (series.absolute) { selectSeason(s.number).then(() => focusEl($(`[data-key="season:${s.number}"]`))); }
+            else if (s.slug && s.slug !== slug) location.hash = `#/anime/${encodeURIComponent(s.slug)}`;
+          },
+        }, label, s.slug ? null : h('small', { class: 'muted' }, ' · no disponible')));
+      }
+    } else if (d.episodes.length > RANGE) {
+      const n = Math.ceil(d.episodes.length / RANGE);
+      for (let i = 0; i < n; i++) {
+        const a = d.episodes[i * RANGE].number, b = d.episodes[Math.min(d.episodes.length, (i + 1) * RANGE) - 1].number;
+        chips.push(h('button', { class: `chip focusable${i === range ? ' on' : ''}`, type: 'button', dataset: { key: `range:${i}` }, onclick: () => { range = i; drawEps(); drawSeasons(); focusEl($(`[data-key="range:${i}"]`)); } }, `${a}–${b}`));
+      }
+    }
+    seasonsBox.replaceChildren(...chips);
+  };
+
   const drawEps = () => {
-    const eps = d.episodes;
-    const chunks = Math.ceil(eps.length / RANGE);
-    rangesBox.replaceChildren(...(chunks > 1 ? Array.from({ length: chunks }, (_, i) => {
-      const a = eps[i * RANGE].number, b = eps[Math.min(eps.length, (i + 1) * RANGE) - 1].number;
-      return h('button', { class: `chip focusable${i === range ? ' on' : ''}`, type: 'button', dataset: { key: `range:${i}` }, onclick: () => { range = i; drawEps(); focusEl($(`[data-key="range:${i}"]`)); } }, `${a}–${b}`);
-    }) : []));
     const cur = nextToWatch()?.ep;
-    epsBox.replaceChildren(...eps.slice(range * RANGE, (range + 1) * RANGE).map((e) => {
+    const list = visibleEpisodes();
+    epsBox.replaceChildren(...list.map((e) => {
       const p = progress?.episodes?.[e.number];
       const pct = p && p.duration ? (p.position / p.duration) * 100 : 0;
+      const m = metaFor(e.number);
+      const thumb = m?.still || e.image || d.banner || d.image;
+      const title = m?.title || e.title || `Episodio ${e.number}`;
+      const bits = [];
+      if (m && series?.seasons?.length) bits.push(`T${m.season} · E${m.number}`);
+      else bits.push(`Episodio ${e.number}`);
+      if (m?.runtime) bits.push(`${m.runtime} min`);
+      const date = m?.air_date || e.date;
+      if (date) bits.push(new Date(String(date).slice(0, 10)).toLocaleDateString('es-ES', { day: 'numeric', month: 'short', year: 'numeric' }));
+      const thumbEl = h('div', { class: `thumb${m?.still || e.image ? '' : ' poster-fallback'}` }, img(thumb, ''));
+      if (p?.watched) thumbEl.append(h('span', { class: 'seen' }, '✓ Visto'));
+      if (pct > 0 && !p?.watched) thumbEl.append(h('div', { class: 'pbar' }, h('i', { style: { width: pct + '%' } })));
+      thumbEl.append(h('span', { class: 'playico' }, '▶'));
       return h('button', {
-        class: `ep focusable${p?.watched ? ' watched' : ''}${e.number === cur ? ' current' : ''}`, type: 'button', dataset: { key: `ep:${e.number}` },
-        title: e.title || `Episodio ${e.number}`,
+        class: `eprow focusable${p?.watched ? ' watched' : ''}${e.number === cur ? ' current' : ''}`, type: 'button', dataset: { key: `ep:${e.number}` },
         onclick: async () => {
           if (markMode) {
             await toggleWatched([e.number], !p?.watched);
@@ -677,9 +738,13 @@ async function renderAnime(slug, token) {
             play(slug, e.number, p && !p.watched ? p.position : 0);
           }
         },
-      }, String(e.number), e.date ? h('small', {}, String(e.date).slice(0, 10)) : null, pct > 0 && !p?.watched ? h('div', { class: 'pbar' }, h('i', { style: { width: pct + '%' } })) : null);
+      }, h('span', { class: 'epnum' }, String(m?.number ?? e.number)), thumbEl,
+      h('div', { class: 'epinfo' },
+        h('div', { class: 'eptitle' }, title),
+        h('div', { class: 'epmeta' }, bits.join(' · ')),
+        m?.overview ? h('div', { class: 'epover' }, m.overview) : null));
     }));
-    if (!eps.length) epsBox.append(h('div', { class: 'empty' }, d.status === 'Por estrenar' ? 'Aún no se ha estrenado.' : 'No hay episodios disponibles.'));
+    if (!d.episodes.length) epsBox.append(h('div', { class: 'empty' }, d.status === 'Por estrenar' ? 'Aún no se ha estrenado.' : 'No hay episodios disponibles.'));
   };
 
   async function toggleWatched(numbers, watched) {
@@ -695,6 +760,25 @@ async function renderAnime(slug, token) {
     drawPlay();
   }
 
+  async function loadMeta(s) {
+    if (metaBySeason.has(s)) return;
+    try {
+      const list = await invoke('episodes_meta', { slug, season: s });
+      metaBySeason.set(s, new Map(list.map((m) => [m.jk, m])));
+    } catch (e) {
+      console.warn('metadatos', e);
+      metaBySeason.set(s, new Map());
+    }
+  }
+
+  async function selectSeason(s) {
+    season = s;
+    await loadMeta(s);
+    if (token !== renderToken) return;
+    drawSeasons();
+    drawEps();
+  }
+
   const listBtn = btn(view.in_list ? '✓ En mi lista' : '+ Mi lista', async () => {
     const on = await invoke('toggle_my_list', { card });
     listBtn.textContent = on ? '✓ En mi lista' : '+ Mi lista';
@@ -704,10 +788,12 @@ async function renderAnime(slug, token) {
 
   const traktLine = h('div', { class: 'trakt-line' });
   const drawTrakt = (link) => {
-    traktLine.textContent = link ? `Trakt: ${link.title}${link.year ? ` (${link.year})` : ''}${link.kind === 'show' ? ` · temporada ${link.season}${link.episode_offset ? ` · desfase ${link.episode_offset > 0 ? '+' : ''}${link.episode_offset}` : ''}` : ' · película'}` : 'Sin vincular con Trakt';
+    traktLine.textContent = link
+      ? `${link.trakt_id ? 'Trakt' : 'TMDB'}: ${link.title}${link.year ? ` (${link.year})` : ''}${link.kind === 'show' ? (link.absolute ? ' · numeración continua' : ` · temporada ${link.season}${link.episode_offset ? ` · desfase ${link.episode_offset > 0 ? '+' : ''}${link.episode_offset}` : ''}`) : ' · película'}${link.auto ? ' (automático)' : ''}`
+      : 'Sin vincular con Trakt';
   };
   drawTrakt(view.trakt_link);
-  const traktBtn = btn('Trakt', () => openTraktLink(d, view.trakt_link, (l) => { view.trakt_link = l; drawTrakt(l); syncTrakt(); }), '', { dataset: { key: 'detail:trakt' } });
+  const traktBtn = btn('Trakt', () => openTraktLink(d, view.trakt_link, (l) => { view.trakt_link = l; drawTrakt(l); router(); }), '', { dataset: { key: 'detail:trakt' } });
 
   const markBtn = btn('Marcar vistos', () => {
     markMode = !markMode;
@@ -717,7 +803,8 @@ async function renderAnime(slug, token) {
     toast(markMode ? 'Pulsa un episodio para marcarlo como visto o no visto' : 'Modo marcar desactivado');
   }, 'small', { dataset: { key: 'detail:mark' } });
   const markAllBtn = btn('Todo visto', async () => {
-    if (await confirmBox(`¿Marcar los ${d.episodes.length} episodios como vistos?`, 'Marcar')) toggleWatched(d.episodes.map((e) => e.number), true);
+    const eps = visibleEpisodes().map((e) => e.number);
+    if (await confirmBox(`¿Marcar ${eps.length} episodios como vistos?`, 'Marcar')) toggleWatched(eps, true);
   }, 'small', { dataset: { key: 'detail:markall' } });
 
   const syn = h('p', { class: 'synopsis clamp' }, d.synopsis || '');
@@ -730,7 +817,14 @@ async function renderAnime(slug, token) {
     d.episodes.length ? h('span', {}, `${d.episodes.length} episodios`) : null,
     d.studios ? h('span', {}, d.studios) : null);
 
+  // Abre el bloque del episodio actual.
+  const curEp = nextToWatch()?.ep;
+  if (curEp && d.episodes.length > RANGE) {
+    const idx = d.episodes.findIndex((e) => e.number === curEp);
+    if (idx >= 0) range = Math.floor(idx / RANGE);
+  }
   drawPlay();
+  drawSeasons();
   drawEps();
   document.body.classList.remove('mark-mode');
 
@@ -745,19 +839,43 @@ async function renderAnime(slug, token) {
         h('div', { class: 'row-btns' }, playBtn, listBtn, traktBtn, synBtn),
         traktLine),
       h('div', { class: 'ep-head' }, h('h2', {}, 'Episodios'), h('div', { class: 'row-btns' }, markBtn, markAllBtn)),
-      rangesBox,
+      seasonsBox,
       epsBox)));
-
-  // Si hay progreso, abre el rango del episodio actual.
-  const cur = nextToWatch()?.ep;
-  if (cur && d.episodes.length > RANGE) {
-    const idx = d.episodes.findIndex((e) => e.number === cur);
-    if (idx >= 0) { range = Math.floor(idx / RANGE); drawEps(); }
-  }
   restoreFocus(playBtn);
 
+  // Metadatos en segundo plano: no bloquean la ficha.
+  (async () => {
+    try {
+      series = await invoke('series', { slug, title: d.title, kind: d.kind, related: d.related, episodeCount: d.episodes.length });
+    } catch (e) {
+      console.warn('series', e);
+      return;
+    }
+    if (token !== renderToken) return;
+    if (series.link) { view.trakt_link = series.link; drawTrakt(series.link); }
+    if (!series.link) return;
+    const focusedKey = document.activeElement?.dataset?.key;
+    if (series.absolute) {
+      // Temporada del episodio actual: se cargan temporadas hasta encontrarlo.
+      const want = curEp || 1;
+      let chosen = series.seasons.find((s) => s.slug)?.number;
+      for (const s of series.seasons.filter((x) => x.slug)) {
+        await loadMeta(s.number);
+        if (metaBySeason.get(s.number).has(want)) { chosen = s.number; break; }
+      }
+      if (chosen != null) await selectSeason(chosen);
+    } else {
+      await loadMeta(series.current_season);
+      drawSeasons();
+      drawEps();
+    }
+    drawPlay();
+    if (focusedKey) { const el = $(`[data-key="${CSS.escape(focusedKey)}"]`); if (el && document.activeElement === document.body) focusEl(el, { instant: true }); }
+    syncTrakt();
+  })();
+
   async function syncTrakt() {
-    if (!view.trakt_link) return;
+    if (!view.trakt_link?.trakt_id) return;
     try {
       const p = await invoke('trakt_sync_anime', { card });
       if (p) { progress = p; drawEps(); drawPlay(); }
@@ -765,7 +883,6 @@ async function renderAnime(slug, token) {
       console.warn('trakt sync', e);
     }
   }
-  syncTrakt();
 }
 
 // ============================================================ Trakt: vincular anime
@@ -789,6 +906,8 @@ function openTraktLink(d, current, onSaved) {
   const step2 = (it) => {
     let season = current?.trakt_id === it.trakt_id ? current.season : guessSeason(d.title);
     let offset = current?.trakt_id === it.trakt_id ? current.episode_offset : 0;
+    let absolute = current?.trakt_id === it.trakt_id ? !!current.absolute : d.episodes.length > 30 && season === 1;
+    const absBtn = btn(absolute ? 'Sí' : 'No', () => { absolute = !absolute; absBtn.textContent = absolute ? 'Sí' : 'No'; absBtn.classList.toggle('on', absolute); }, `toggle${absolute ? ' on' : ''}`);
     const sv = h('span', { class: 'val' }, season), ov = h('span', { class: 'val' }, offset);
     const stepper = (get, set, el, min) => h('span', { class: 'stepper' },
       btn('−', () => { set(Math.max(min, get() - 1)); el.textContent = get(); }, 'small'), el,
@@ -799,10 +918,11 @@ function openTraktLink(d, current, onSaved) {
       it.kind === 'show' ? h('div', {},
         h('div', { class: 'field' }, h('span', { class: 'lbl' }, 'Temporada en Trakt'), stepper(() => season, (v) => (season = v), sv, 0)),
         h('div', { class: 'field' }, h('span', { class: 'lbl' }, 'Desfase de episodios'), stepper(() => offset, (v) => (offset = v), ov, -2000)),
+        h('div', { class: 'field' }, h('span', { class: 'lbl' }, 'Numeración continua'), absBtn, h('div', { class: 'hint' }, 'Actívalo si jkanime numera todos los episodios seguidos (One Piece, Naruto…) y Trakt los divide en temporadas.')),
         h('p', { class: 'muted' }, 'Episodio en Trakt = episodio de jkanime + desfase. Útil cuando jkanime numera seguido varias temporadas.')) : h('p', { class: 'muted' }, 'Se registrará como película.'),
       h('div', { class: 'row-btns' },
         btn('Guardar', async () => {
-          const link = { kind: it.kind, trakt_id: it.trakt_id, trakt_slug: it.slug, title: it.title, year: it.year, season, episode_offset: offset };
+          const link = { kind: it.kind, trakt_id: it.trakt_id, trakt_slug: it.slug, title: it.title, year: it.year, season, episode_offset: offset, tmdb: it.tmdb ?? null, absolute, auto: false };
           await invoke('trakt_link', { slug: d.slug, link });
           closeModal();
           toast('Vinculado con Trakt');
@@ -879,6 +999,22 @@ async function renderSettings(_m, token) {
   };
   drawYt(yt);
 
+  // --- Real-Debrid
+  const rdBox = h('div', {}, h('p', { class: 'muted' }, 'Comprobando…'));
+  const drawRd = (r) => {
+    const estado = r.connected
+      ? 'Conectado como ' + r.username + (r.premium ? ' · premium' : ' · sin premium (no funcionará)') + (r.expiration ? ' · hasta ' + new Date(r.expiration).toLocaleDateString('es-ES') : '')
+      : (r.error ? 'Error: ' + r.error : 'Sin vincular');
+    rdBox.replaceChildren(
+      field('Estado', h('span', {}, estado)),
+      h('div', { class: 'row-btns', style: { margin: '10px 0' } },
+        r.connected
+          ? btn('Desvincular Real-Debrid', async () => { if (await confirmBox('¿Desvincular Real-Debrid?', 'Desvincular')) { await invoke('rd_logout'); router(); } }, '', { dataset: { key: 'rd:logout' } })
+          : btn('Vincular Real-Debrid (código QR)', () => rdConnect(() => router()), 'accent', { dataset: { key: 'rd:connect' } })),
+    );
+  };
+  invoke('rd_status').then(drawRd).catch((e) => drawRd({ connected: false, error: errMsg(e) }));
+
   const scraperInfo = h('span', {}, `versión ${info.scraper_version} (${info.scraper_source})`);
 
   setView(h('div', { class: 'page settings' },
@@ -891,6 +1027,11 @@ async function renderSettings(_m, token) {
       choice(s, 'watched_threshold', 'Marcar como visto al llegar al', [[70, '70 %'], [80, '80 %'], [85, '85 %'], [90, '90 %'], [95, '95 %']]),
       text(s, 'remote_resolver_url', 'Resolutor remoto (URL)', 'Ej.: http://192.168.1.20:7878 — el programa ani-resolver en tu PC ejecuta yt-dlp para la TV.', 'url'),
       text(s, 'remote_resolver_token', 'Token del resolutor', 'Opcional, si arrancaste ani-resolver con --token.', 'password')),
+    h('section', { class: 'section' }, h('h2', {}, 'Real-Debrid (opcional)'),
+      h('p', { class: 'muted' }, 'Si lo activas, primero se intenta reproducir a través de Real-Debrid los servidores compatibles (Mega, Streamtape, Mixdrop, Filemoon…): es más rápido y sin anuncios. Si falla, se sigue con yt-dlp y el resto como siempre.'),
+      toggle(s, 'realdebrid_enabled', 'Usar Real-Debrid para reproducir'),
+      rdBox,
+      text(s, 'realdebrid_token', 'Token de API (alternativa al QR)', 'Lo tienes en real-debrid.com/apitoken.', 'password')),
     h('section', { class: 'section' }, h('h2', {}, 'Trakt.tv'),
       h('p', { class: 'muted' }, 'Crea una app en trakt.tv/oauth/applications (Redirect URI: urn:ietf:wg:oauth:2.0:oob) y copia aquí su Client ID y Client Secret. Sólo hace falta una vez.'),
       text(s.trakt, 'client_id', 'Client ID', null, 'text'),
@@ -898,6 +1039,9 @@ async function renderSettings(_m, token) {
       toggle(s.trakt, 'scrobble', 'Scrobble (enviar lo que estás viendo)'),
       toggle(s.trakt, 'sync_watched', 'Traer episodios vistos desde Trakt'),
       traktBox),
+    h('section', { class: 'section' }, h('h2', {}, 'Fichas de episodios (TMDB)'),
+      h('p', { class: 'muted' }, 'Con una clave gratuita de themoviedb.org (Ajustes → API) cada episodio muestra su captura y la sinopsis en español. Sin ella se usan los títulos y sinopsis de Trakt.'),
+      text(s, 'tmdb_api_key', 'Clave API o token de TMDB', null, 'password')),
     h('section', { class: 'section' }, h('h2', {}, 'yt-dlp'),
       ytBox,
       toggle(s, 'ytdlp_auto_update', 'Instalar y actualizar automáticamente', 'Se comprueba una vez al día al abrir la app.'),
@@ -916,23 +1060,44 @@ async function renderSettings(_m, token) {
 
 // ============================================================ Trakt: vincular cuenta (QR)
 
-async function traktConnect(onDone) {
+function traktConnect(onDone) {
+  return qrConnect({
+    title: 'Vincular con Trakt',
+    start: 'trakt_device_start',
+    poll: 'trakt_device_poll',
+    steps: ['1. Escanea el código QR con el móvil.', '2. Inicia sesión en Trakt y pulsa «Yes».'],
+    done: (r) => '¡Trakt vinculado' + (r.username ? ' como ' + r.username : '') + '!',
+    onDone,
+  });
+}
+
+function rdConnect(onDone) {
+  return qrConnect({
+    title: 'Vincular Real-Debrid',
+    start: 'rd_device_start',
+    poll: 'rd_device_poll',
+    steps: ['1. Escanea el código QR con el móvil.', '2. Inicia sesión en Real-Debrid y autoriza la app.'],
+    done: (r) => '¡Real-Debrid vinculado' + (r.username ? ' como ' + r.username : '') + '!',
+    onDone,
+  });
+}
+
+/** Vinculación por código de dispositivo con QR (pensado para la TV). */
+async function qrConnect({ title, start, poll, steps, done, onDone }) {
   let dc;
   try {
-    dc = await invoke('trakt_device_start');
+    dc = await invoke(start);
   } catch (e) {
     toast(errMsg(e), true);
     return;
   }
   let stopped = false;
   const status = h('p', { class: 'muted' }, 'Esperando a que apruebes en el móvil…');
-  const qr = h('div', { html: dc.qr_svg });
   openModal([
-    h('h2', {}, 'Vincular con Trakt'),
-    h('div', { class: 'qr-wrap' }, qr, h('div', {},
-      h('p', {}, '1. Escanea el código QR con el móvil.'),
-      h('p', {}, '2. Inicia sesión en Trakt y pulsa «Yes».'),
-      h('p', { class: 'muted' }, `O entra en ${dc.verification_url} y escribe:`),
+    h('h2', {}, title),
+    h('div', { class: 'qr-wrap' }, h('div', { html: dc.qr_svg }), h('div', {},
+      ...steps.map((t) => h('p', {}, t)),
+      h('p', { class: 'muted' }, 'O entra en ' + dc.verification_url + ' y escribe:'),
       h('div', { class: 'code' }, dc.user_code),
       status)),
     h('div', { class: 'row-btns', style: { marginTop: '16px' } }, btn('Cancelar', () => closeModal(), '', { 'data-autofocus': true })),
@@ -944,11 +1109,11 @@ async function traktConnect(onDone) {
     if (stopped) return;
     if (Date.now() > deadline) { status.textContent = 'El código ha caducado. Cierra y vuelve a intentarlo.'; return; }
     try {
-      const r = await invoke('trakt_device_poll');
+      const r = await invoke(poll);
       if (r.status === 'done') {
         stopped = true;
         closeModal();
-        toast(`¡Trakt vinculado${r.username ? ` como ${r.username}` : ''}!`);
+        toast(done(r));
         onDone?.();
         return;
       }

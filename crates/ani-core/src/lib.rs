@@ -11,8 +11,10 @@
 
 pub mod http;
 pub mod jkanime;
+pub mod meta;
 pub mod models;
 pub mod proxy;
+pub mod realdebrid;
 pub mod resolver;
 pub mod scraper_def;
 pub mod store;

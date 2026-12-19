@@ -67,6 +67,18 @@
     trakt_search: ({ query }) => [{ kind: 'show', trakt_id: 1, slug: 'x', title: query, year: 2024 }, { kind: 'show', trakt_id: 2, slug: 'y', title: query + ' (2)', year: 2025 }, { kind: 'movie', trakt_id: 3, slug: 'z', title: query + ': La película', year: 2026 }],
     trakt_link: ({ slug: s, link }) => { if (link) store.links[s] = link; else delete store.links[s]; persist(); },
     trakt_sync_anime: () => null, trakt_scrobble: () => true,
+    series: ({ slug: s, title }) => s === 'one-piece'
+      ? { link: { kind: 'show', trakt_id: 37696, title: 'One Piece', year: 1999, season: 1, episode_offset: 0, absolute: true, auto: true }, absolute: true, current_season: 1, has_meta_source: true, seasons: Array.from({ length: 22 }, (_, i) => ({ number: i + 1, name: `Temporada ${i + 1}`, episode_count: 50, slug: 'one-piece' })) }
+      : { link: { kind: 'show', trakt_id: 1, title, year: 2024, season: 1, episode_offset: 0, absolute: false, auto: true }, absolute: false, current_season: 1, has_meta_source: true, seasons: [{ number: 1, episode_count: 24, slug: s }, { number: 2, episode_count: 12, slug: s + '-2nd-season' }, { number: 3, episode_count: 12, slug: null }] },
+    episodes_meta: ({ slug: s, season }) => {
+      const per = s === 'one-piece' ? 50 : 24; const base = s === 'one-piece' ? (season - 1) * 50 : 0;
+      const TITLES = ['El comienzo de la aventura', 'Un encuentro inesperado', 'La promesa bajo la lluvia', 'El torneo de los cien', 'Sombras en la ciudad', 'El precio del poder', 'Hermanos de sangre', 'La batalla final del puerto'];
+      return Array.from({ length: per }, (_, i) => ({ jk: base + i + 1, season: season || 1, number: i + 1, title: TITLES[i % 8], overview: 'Nuestros protagonistas llegan a un nuevo lugar donde un enemigo misterioso les pone a prueba. Sinopsis de ejemplo para ver cómo se reparte el texto en dos o tres líneas dentro de la lista de episodios.', still: 'data:image/svg+xml,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="400" height="225"><rect width="400" height="225" fill="${COLORS[(i + (season || 1)) % 10]}"/><circle cx="${80 + i * 13 % 240}" cy="110" r="60" fill="rgba(255,255,255,.18)"/><text x="20" y="205" font-family="Arial" font-size="22" fill="#fff">T${season || 1} E${i + 1}</text></svg>`), runtime: 24, air_date: '2024-10-0' + (1 + i % 9) }));
+    },
+    rd_status: () => ({ enabled: false, connected: false }),
+    rd_device_start: () => handlers.trakt_device_start(),
+    rd_device_poll: () => ({ status: 'pending' }),
+    rd_logout: () => null,
     trakt_calendar: () => [{ first_aired: new Date(Date.now() + 86400000).toISOString(), show_title: 'Frieren', show_trakt_id: 9, season: 2, number: 3, episode_title: 'x' }],
     trakt_trending: () => all.slice(0, 10).map((c, i) => ({ title: c.title, year: 2025, trakt_id: 100 + i, watchers: 50 - i })),
   };
