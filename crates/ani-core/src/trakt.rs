@@ -69,6 +69,9 @@ pub struct TraktLink {
     /// Id de TMDB (capturas y sinopsis en español).
     #[serde(default)]
     pub tmdb: Option<u64>,
+    /// Id de IMDb (saltos de intro de IntroDB).
+    #[serde(default)]
+    pub imdb: Option<String>,
     /// Numeración absoluta: el episodio N de jkanime recorre todas las temporadas.
     #[serde(default)]
     pub absolute: bool,
@@ -90,6 +93,8 @@ pub struct SearchItem {
     pub year: Option<u32>,
     pub overview: Option<String>,
     pub tmdb: Option<u64>,
+    #[serde(default)]
+    pub imdb: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -274,6 +279,7 @@ impl Trakt {
                 year: m.get("year").and_then(Value::as_u64).map(|y| y as u32),
                 overview: m.get("overview").and_then(Value::as_str).map(str::to_string),
                 tmdb: m.pointer("/ids/tmdb").and_then(Value::as_u64),
+                imdb: m.pointer("/ids/imdb").and_then(Value::as_str).map(str::to_string),
             });
         }
         Ok(out)
@@ -370,6 +376,16 @@ impl Trakt {
     }
 
     /// Temporadas de una serie (sin especiales).
+    /// Id de IMDb de una serie o película de Trakt.
+    pub async fn imdb_id(&self, kind: MediaKind, id: u64) -> Result<Option<String>> {
+        let path = match kind {
+            MediaKind::Movie => format!("/movies/{id}"),
+            MediaKind::Show => format!("/shows/{id}"),
+        };
+        let v = self.send_json(self.req(reqwest::Method::GET, &path, None)).await?;
+        Ok(v.pointer("/ids/imdb").and_then(Value::as_str).map(str::to_string))
+    }
+
     pub async fn seasons(&self, show_id: u64) -> Result<Vec<crate::meta::SeasonInfo>> {
         let v = self.send_json(self.req(reqwest::Method::GET, &format!("/shows/{show_id}/seasons"), None).query(&[("extended", "full")])).await?;
         Ok(v.as_array()
@@ -479,7 +495,7 @@ mod tests {
 
     #[test]
     fn history_grouped_by_season() {
-        let link = TraktLink { kind: MediaKind::Show, trakt_id: 5, trakt_slug: None, title: "x".into(), year: None, season: 2, episode_offset: -12, tmdb: None, absolute: false, auto: false };
+        let link = TraktLink { kind: MediaKind::Show, trakt_id: 5, trakt_slug: None, title: "x".into(), year: None, season: 2, episode_offset: -12, tmdb: None, imdb: None, absolute: false, auto: false };
         let b = Trakt::history_body(&link, &[(2, 1), (2, 2), (3, 1)]);
         assert_eq!(b["shows"][0]["seasons"][0]["number"], 2);
         assert_eq!(b["shows"][0]["seasons"][0]["episodes"][1]["number"], 2);

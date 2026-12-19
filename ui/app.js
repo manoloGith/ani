@@ -1078,6 +1078,8 @@ async function renderSettings(_m, token) {
       choice(s, 'resolve_mode', 'Cómo obtener el vídeo', [['auto', 'Automático (recomendado)'], ['ytdlp', 'Sólo yt-dlp'], ['native', 'Sólo extractores internos'], ['remote', 'Sólo resolutor remoto'], ['embed', 'Reproductor web del servidor']],
         'Automático: extractores internos para los reproductores de jkanime y yt-dlp para el resto.'),
       toggle(s, 'autoplay_next', 'Reproducir el siguiente episodio automáticamente'),
+      toggle(s, 'skip_intro', 'Botón «Saltar intro» y «Saltar resumen»', 'Tiempos de IntroDB (introdb.app), una base de datos colaborativa. En los créditos aparece el siguiente episodio. Necesita la serie vinculada con Trakt o TMDB.'),
+      toggle(s, 'skip_intro_auto', 'Saltar la intro y el resumen automáticamente'),
       choice(s, 'watched_threshold', 'Marcar como visto al llegar al', [[70, '70 %'], [80, '80 %'], [85, '85 %'], [90, '90 %'], [95, '95 %']]),
       text(s, 'remote_resolver_url', 'Resolutor remoto (URL)', 'Ej.: http://192.168.1.20:7878 — el programa ani-resolver en tu PC ejecuta yt-dlp para la TV.', 'url'),
       text(s, 'remote_resolver_token', 'Token del resolutor', 'Opcional, si arrancaste ani-resolver con --token.', 'password')),
@@ -1275,6 +1277,11 @@ const player = {
     $('#topbar').hidden = true;
     $('#view').hidden = true;
     $('#p-next-card').hidden = true;
+    $('#p-skip').hidden = true;
+    this.skip = null;
+    this.skipDone = {};
+    this.skipShown = null;
+    this.nextShown = false;
     $('#p-full').hidden = state.info?.platform === 'android';
 
     const cached = state.animeCache.get(slug)?.details;
@@ -1298,6 +1305,7 @@ const player = {
         this.card.title = this.info.title.replace(/\s*[-–]?\s*episodio\s*\d+.*$/i, '').trim() || this.card.title;
         $('#p-title').textContent = this.card.title;
       }
+      this.loadSkip(slug, ep, session);
       this.servers = this.info.servers;
       this.log(`${this.servers.length} servidor(es): ${this.servers.map((x) => x.name).join(', ')}`);
       $('#p-next').disabled = !this.info.has_next;
@@ -1618,10 +1626,63 @@ const player = {
     openModal([h('h2', {}, 'Servidores'), list, h('div', { class: 'row-btns' }, btn('Cerrar', () => closeModal()))]);
   },
 
+  /** Intro, resumen y créditos de IntroDB. */
+  async loadSkip(slug, ep, session) {
+    try {
+      const r = await invoke('skip_segments', { slug, episode: ep });
+      if (session !== this.session || !r) return;
+      if (r.error) { this.log(`IntroDB: ${r.error}`); return; }
+      const fmt = (sg) => `${fmtTime(sg.start)}–${sg.end > 0 ? fmtTime(sg.end) : 'final'}`;
+      const parts = [['intro', 'intro'], ['recap', 'resumen'], ['outro', 'créditos']].filter(([k]) => r[k]).map(([k, n]) => `${n} ${fmt(r[k])}`);
+      this.log(parts.length ? `IntroDB (T${r.season ?? '-'}E${r.episode ?? '-'}): ${parts.join(' · ')}` : `IntroDB: sin datos para T${r.season}E${r.episode} (${r.imdb})`);
+      this.skip = r;
+    } catch (e) {
+      if (session === this.session) this.log(`IntroDB: ${errMsg(e)}`, 'err');
+    }
+  },
+
+  /** Muestra «Saltar intro/resumen» (o salta solo) y adelanta el siguiente episodio en los créditos. */
+  checkSkip() {
+    const v = this.video();
+    const sk = this.skip;
+    const btnEl = $('#p-skip');
+    if (!sk || !v.duration) return;
+    const t = v.currentTime;
+    let active = null;
+    for (const [k, label] of [['recap', 'Saltar resumen'], ['intro', 'Saltar intro']]) {
+      const sg = sk[k];
+      if (!sg) continue;
+      const end = sg.end > 0 ? sg.end : v.duration;
+      if (t >= sg.start && t < end - 1) { active = [k, label, end]; break; }
+    }
+    if (active) {
+      const [k, label, end] = active;
+      if (state.settings?.skip_intro_auto && !this.skipDone[k]) {
+        this.skipDone[k] = true;
+        v.currentTime = end;
+        toast(k === 'intro' ? 'Intro saltada' : 'Resumen saltado');
+        btnEl.hidden = true;
+        return;
+      }
+      btnEl.textContent = label;
+      btnEl.onclick = () => { this.skipDone[k] = true; v.currentTime = end; btnEl.hidden = true; this.skipShown = null; focusEl($('#p-play')); };
+      if (btnEl.hidden) btnEl.hidden = false;
+      if (this.skipShown !== k) { this.skipShown = k; focusEl(btnEl); }
+    } else if (!btnEl.hidden) {
+      if (document.activeElement === btnEl) focusEl($('#p-play'));
+      btnEl.hidden = true;
+      this.skipShown = null;
+    }
+    const out = sk.outro;
+    if (out && out.start > 60 && t >= out.start && v.duration - t > 5) this.showNextCard();
+  },
+
   showNextCard() {
     if (!this.info?.has_next || !state.settings?.autoplay_next) return;
     const card = $('#p-next-card');
-    if (!card.hidden) return;
+    if (!card.hidden || this.nextShown) return;
+    this.nextShown = true;
+    $('#p-skip').hidden = true;
     card.hidden = false;
     this.el().classList.remove('idle');
     let n = 10;
@@ -1670,6 +1731,7 @@ const player = {
     const p = this.el();
     v.addEventListener('timeupdate', () => {
       this.updateTime();
+      this.checkSkip();
       if (v.duration && v.duration - v.currentTime < 25 && v.duration > 120) this.showNextCard();
     });
     v.addEventListener('progress', () => this.updateTime());

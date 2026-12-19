@@ -46,6 +46,8 @@
       return { url: 'test.mp4', path: '', kind: 'mp4', via: 'yt-dlp', original: 'test.mp4' };
     },
     rd_enabled: () => true,
+    skip_segments: () => ({ intro: { start: 1, end: 6 }, recap: null, outro: null, imdb: 'tt0000001', season: 1, episode: 12 }),
+    stream_status: () => ({ percent: 42, total_mb: 310, failed: false }),
     phone_setup_start: () => ({ url: 'http://192.168.1.34:51234/Xk3hR9aPq2LmZ7vB1cWd', qr_svg: handlers.trakt_device_start().qr_svg, saves: 0, lan: true }),
     phone_setup_poll: () => 0,
     phone_setup_stop: () => null,

@@ -9,6 +9,7 @@ App tipo Netflix para ver anime de [jkanime](https://jkanime.net), escrita en Ru
 - **Reproductor propio:** HLS y MP4, salto de ±10 s, siguiente episodio automático, selector de servidores y reanudación donde lo dejaste.
 - **Trakt.tv:** vinculación con un código y un QR desde el móvil (sin escribir claves en la tele), scrobble mientras ves, historial, sincronización de vistos y calendario.
 - **Configurar desde el móvil:** en Ajustes aparece un QR que abre una página en tu red local para escribir las claves desde el teléfono.
+- **Saltar intro y resumen:** con los tiempos de [IntroDB](https://introdb.app) aparece «Saltar intro» / «Saltar resumen» (o se salta solo, si lo activas), y en los créditos se ofrece el siguiente episodio.
 - **Vistos:** en la ficha, cada episodio tiene su botón de visto/no visto y una línea roja con lo que llevas visto.
 - **yt-dlp:** se instala y se actualiza solo (una vez al día) en Windows.
 - **Real-Debrid (opcional):** si lo activas, se prueban primero todos los servidores a través de Real-Debrid y después sin él. El reproductor indica en todo momento qué está probando y guarda un registro de los intentos (botón *Registro*).

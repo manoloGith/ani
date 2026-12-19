@@ -62,6 +62,13 @@ impl Tmdb {
         Ok(resp.json().await?)
     }
 
+    /// Id de IMDb de una serie (o película) de TMDB.
+    pub async fn imdb_id(&self, id: u64, movie: bool) -> Result<Option<String>> {
+        let path = if movie { format!("/movie/{id}/external_ids") } else { format!("/tv/{id}/external_ids") };
+        let v = self.get(&path, &[]).await?;
+        Ok(v.get("imdb_id").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string))
+    }
+
     pub async fn search_tv(&self, query: &str) -> Result<Vec<(u64, String, Option<u32>)>> {
         let v = self.get("/search/tv", &[("query", query), ("language", "es-ES")]).await?;
         Ok(v.get("results")
@@ -236,7 +243,7 @@ mod tests {
     use crate::trakt::MediaKind;
 
     fn link(season: u32, offset: i32, absolute: bool) -> TraktLink {
-        TraktLink { kind: MediaKind::Show, trakt_id: 1, trakt_slug: None, title: "x".into(), year: None, season, episode_offset: offset, tmdb: None, absolute, auto: true }
+        TraktLink { kind: MediaKind::Show, trakt_id: 1, trakt_slug: None, title: "x".into(), year: None, season, episode_offset: offset, tmdb: None, imdb: None, absolute, auto: true }
     }
 
     fn seasons() -> Vec<SeasonInfo> {

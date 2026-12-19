@@ -51,6 +51,7 @@ pub struct Core {
     rd_device: Mutex<Option<RdDevice>>,
     rd_domains: Mutex<Option<Vec<String>>>,
     eps_cache: Mutex<HashMap<String, Vec<EpMeta>>>,
+    skip_cache: Mutex<HashMap<String, Value>>,
     /// Página de configuración desde el móvil (si está abierta) y nº de guardados.
     setup: Mutex<Option<SetupServer>>,
     setup_saves: Arc<std::sync::atomic::AtomicU32>,
@@ -329,6 +330,7 @@ impl Core {
                         season,
                         episode_offset: 0,
                         tmdb: it.tmdb,
+                        imdb: it.imdb.clone(),
                         absolute: false,
                         auto: true,
                     });
@@ -339,7 +341,7 @@ impl Core {
             if let Some(tm) = self.tmdb() {
                 if let Ok(r) = tm.search_tv(&base).await {
                     if let Some((id, name, year)) = r.into_iter().next() {
-                        link = Some(TraktLink { kind: MediaKind::Show, trakt_id: 0, trakt_slug: None, title: name, year, season, episode_offset: 0, tmdb: Some(id), absolute: false, auto: true });
+                        link = Some(TraktLink { kind: MediaKind::Show, trakt_id: 0, trakt_slug: None, title: name, year, season, episode_offset: 0, tmdb: Some(id), imdb: None, absolute: false, auto: true });
                     }
                 }
             }
@@ -615,6 +617,47 @@ async fn resolve(st: AppState<'_>, url: String, slug: Option<String>, episode: O
     let path = st.proxy.register_path(&stream).await;
     let local = format!("http://127.0.0.1:{}{path}", st.proxy.port());
     Ok(Playable { url: local, path, kind: stream.kind, via: stream.via, original: stream.url })
+}
+
+/// Intro, resumen y créditos del episodio según IntroDB (vacío si no hay datos).
+#[tauri::command]
+async fn skip_segments(st: AppState<'_>, slug: String, episode: u32) -> Res<Value> {
+    if !st.store.settings().skip_intro {
+        return Ok(Value::Null);
+    }
+    let Some(mut link) = st.link_or_auto(&slug).await else { return Ok(json!({ "error": "sin vincular con Trakt/TMDB" })) };
+    if link.imdb.is_none() {
+        let mut imdb = None;
+        if link.trakt_id > 0 {
+            if let Ok(t) = st.trakt_client() {
+                imdb = t.imdb_id(link.kind, link.trakt_id).await.ok().flatten();
+            }
+        }
+        if imdb.is_none() {
+            if let (Some(tm), Some(id)) = (st.tmdb(), link.tmdb) {
+                imdb = tm.imdb_id(id, link.kind == MediaKind::Movie).await.ok().flatten();
+            }
+        }
+        let Some(imdb) = imdb else { return Ok(json!({ "error": "no se encontró el id de IMDb" })) };
+        link.imdb = Some(imdb);
+        let l = link.clone();
+        let _ = st.store.write(|d| {
+            d.trakt_links.insert(slug.clone(), l);
+        });
+    }
+    let imdb = link.imdb.clone().unwrap_or_default();
+    let (season, number) = if link.kind == MediaKind::Movie { (None, None) } else {
+        let (s, n) = st.map_ep(&link, episode).await;
+        (Some(s), Some(n))
+    };
+    let key = format!("{imdb}:{season:?}:{number:?}");
+    if let Some(v) = st.skip_cache.lock().await.get(&key) {
+        return Ok(v.clone());
+    }
+    let segs = ani_core::introdb::segments(&st.http, &imdb, season, number).await.map_err(|e| format!("{e:#}"))?;
+    let v = json!({ "intro": segs.intro, "recap": segs.recap, "outro": segs.outro, "imdb": imdb, "season": season, "episode": number });
+    st.skip_cache.lock().await.insert(key, v.clone());
+    Ok(v)
 }
 
 /// Estado de la descarga anticipada del vídeo actual (para el registro).
@@ -1226,6 +1269,7 @@ pub fn run() {
                 rd_device: Mutex::new(None),
                 rd_domains: Mutex::new(None),
                 eps_cache: Mutex::new(HashMap::new()),
+                skip_cache: Mutex::new(HashMap::new()),
                 setup: Mutex::new(None),
                 setup_saves: Arc::new(std::sync::atomic::AtomicU32::new(0)),
                 http,
@@ -1294,6 +1338,7 @@ pub fn run() {
             trakt_trending,
             rd_enabled,
             stream_status,
+            skip_segments,
             phone_setup_start,
             phone_setup_poll,
             phone_setup_stop,

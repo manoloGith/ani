@@ -250,6 +250,8 @@ body.kbd .p-btn:focus { transform: scale(1.1); }
 .p-knob { position: absolute; top: 4px; width: 18px; height: 18px; border-radius: 50%; background: var(--accent); transform: translateX(-50%); left: 0; }
 body.kbd .p-progress:focus { box-shadow: none; }
 body.kbd .p-progress:focus .p-knob { box-shadow: 0 0 0 4px #fff; width: 22px; height: 22px; top: 2px; }
+#p-skip { position: absolute; right: var(--pad); bottom: 140px; font-size: 1.1em; padding: .7em 1.4em; z-index: 3; box-shadow: 0 4px 18px rgba(0,0,0,.5); }
+#player.idle #p-skip { bottom: 60px; }
 #p-next-card { position: absolute; right: var(--pad); bottom: 140px; background: rgba(20,20,24,.95); padding: 16px 18px; border-radius: 12px; display: flex; flex-direction: column; gap: 12px; }
 .spinner-wrap { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 14px; pointer-events: none; }
 .spinner { width: 54px; height: 54px; border-radius: 50%; border: 5px solid rgba(255,255,255,.2); border-top-color: var(--accent); animation: spin 0.9s linear infinite; }

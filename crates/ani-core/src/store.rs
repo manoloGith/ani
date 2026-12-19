@@ -53,6 +53,10 @@ pub struct Settings {
     pub realdebrid_token: String,
     /// Pedir a Real-Debrid la versión HLS transcodificada en vez del archivo original.
     pub realdebrid_prefer_hls: bool,
+    /// Saltar la intro y el resumen sin preguntar (datos de IntroDB).
+    pub skip_intro_auto: bool,
+    /// Mostrar los botones de saltar intro/resumen.
+    pub skip_intro: bool,
 }
 
 impl Default for Settings {
@@ -73,6 +77,8 @@ impl Default for Settings {
             realdebrid_enabled: false,
             realdebrid_token: String::new(),
             realdebrid_prefer_hls: false,
+            skip_intro_auto: false,
+            skip_intro: true,
         }
     }
 }
