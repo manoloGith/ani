@@ -1078,6 +1078,7 @@ async function renderSettings(_m, token) {
       choice(s, 'resolve_mode', 'Cómo obtener el vídeo', [['auto', 'Automático (recomendado)'], ['ytdlp', 'Sólo yt-dlp'], ['native', 'Sólo extractores internos'], ['remote', 'Sólo resolutor remoto'], ['embed', 'Reproductor web del servidor']],
         'Automático: extractores internos para los reproductores de jkanime y yt-dlp para el resto.'),
       toggle(s, 'autoplay_next', 'Reproducir el siguiente episodio automáticamente'),
+      info.platform === 'android' ? toggle(s, 'native_player', 'Reproductor nativo (ExoPlayer)', 'Recomendado en Android TV: va más fluido y gestiona él mismo el colchón. Si un vídeo falla, se prueba el reproductor integrado.') : null,
       toggle(s, 'skip_intro', 'Botón «Saltar intro» y «Saltar resumen»', 'Tiempos de IntroDB (introdb.app), una base de datos colaborativa. En los créditos aparece el siguiente episodio. Necesita la serie vinculada con Trakt o TMDB.'),
       toggle(s, 'skip_intro_auto', 'Saltar la intro y el resumen automáticamente'),
       choice(s, 'watched_threshold', 'Marcar como visto al llegar al', [[70, '70 %'], [80, '80 %'], [85, '85 %'], [90, '90 %'], [95, '95 %']]),
@@ -1305,7 +1306,7 @@ const player = {
         this.card.title = this.info.title.replace(/\s*[-–]?\s*episodio\s*\d+.*$/i, '').trim() || this.card.title;
         $('#p-title').textContent = this.card.title;
       }
-      this.loadSkip(slug, ep, session);
+      this.skipPromise = this.loadSkip(slug, ep, session);
       this.servers = this.info.servers;
       this.log(`${this.servers.length} servidor(es): ${this.servers.map((x) => x.name).join(', ')}`);
       $('#p-next').disabled = !this.info.has_next;
@@ -1398,8 +1399,60 @@ const player = {
     this.status('Ningún servidor ha funcionado. Mira «Registro» o prueba otro en «Servidores».', true);
   },
 
+  /** Android TV: reproduce con ExoPlayer. Devuelve true si se ha visto (o se ha salido). */
+  async playNative(r, session, name) {
+    // Los tiempos de IntroDB se pasan al abrir: se esperan un momento.
+    if (this.skipPromise) await Promise.race([this.skipPromise, new Promise((ok) => setTimeout(ok, 3000))]);
+    const sk = this.skip || {};
+    const args = {
+      url: r.original, headers: r.headers || {}, kind: r.kind,
+      title: this.card.title, subtitle: `Episodio ${this.ep} · ${name}`,
+      start: this.startAt || 0,
+      intro_start: sk.intro ? sk.intro.start : -1, intro_end: sk.intro ? sk.intro.end : -1,
+      recap_start: sk.recap ? sk.recap.start : -1, recap_end: sk.recap ? sk.recap.end : -1,
+      has_next: !!this.info?.has_next && state.settings?.autoplay_next !== false, has_prev: !!this.info?.has_prev,
+    };
+    this.log(`Abriendo ${name} en el reproductor nativo (ExoPlayer)…`);
+    this.status(`Reproduciendo ${name}…`);
+    invoke('trakt_scrobble', { slug: this.slug, episode: this.ep, action: 'start', progress: 0 }).catch(() => {});
+    let res;
+    try {
+      res = await invoke('native_play', { args });
+    } catch (e) {
+      this.log(`Reproductor nativo: ${errMsg(e)}`, 'err');
+      return false;
+    }
+    if (session !== this.session) return true;
+    if (res.action === 'error') {
+      this.log(`Reproductor nativo: ${res.message || 'error'}`, 'err');
+      if (!res.position) return false;
+    }
+    this.startAt = 0;
+    if (res.duration > 0 && res.position > 3) {
+      try {
+        const became = await invoke('save_progress', { card: this.card, episode: this.ep, position: res.position, duration: res.duration });
+        if (became) state.homeAt = 0;
+      } catch (e) { console.warn(e); }
+      const pr = (res.position / res.duration) * 100;
+      invoke('trakt_scrobble', { slug: this.slug, episode: this.ep, action: 'stop', progress: res.action === 'ended' ? 100 : pr })
+        .then((w) => { if (w) this.log(`Trakt: ${pr >= 80 || res.action === 'ended' ? 'marcado como visto' : 'detenido'} · ${w}`, 'ok'); })
+        .catch((e) => this.log(`Trakt: ${errMsg(e)}`, 'err'));
+    }
+    this.log(`Reproductor nativo cerrado (${res.action}) en ${fmtTime(res.position)}.`, 'ok');
+    const go = res.action === 'next' || (res.action === 'ended' && this.info?.has_next && state.settings?.autoplay_next);
+    if (go) { this.goEpisode(1); return true; }
+    if (res.action === 'prev') { this.goEpisode(-1); return true; }
+    // Atrás: se sale también del reproductor de la app (vuelve a la ficha).
+    history.back();
+    return true;
+  },
+
   /** Prueba el stream por el protocolo interno y, si falla, por el servidor local. */
   async load(r, session, name) {
+    if (state.info?.platform === 'android' && state.settings?.native_player !== false && r.kind !== 'embed') {
+      if (await this.playNative(r, session, name)) return true;
+      this.log('Se prueba con el reproductor integrado.');
+    }
     const base = streamBase();
     const internal = r.path && base ? base + r.path : null;
     const cands = [];

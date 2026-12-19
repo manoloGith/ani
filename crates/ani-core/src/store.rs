@@ -57,6 +57,8 @@ pub struct Settings {
     pub skip_intro_auto: bool,
     /// Mostrar los botones de saltar intro/resumen.
     pub skip_intro: bool,
+    /// Android: reproducir con ExoPlayer en vez de con la WebView.
+    pub native_player: bool,
 }
 
 impl Default for Settings {
@@ -79,6 +81,7 @@ impl Default for Settings {
             realdebrid_prefer_hls: false,
             skip_intro_auto: false,
             skip_intro: true,
+            native_player: true,
         }
     }
 }

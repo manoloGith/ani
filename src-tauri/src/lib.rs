@@ -591,6 +591,8 @@ struct Playable {
     kind: StreamKind,
     via: String,
     original: String,
+    /// Cabeceras que exige el servidor (para el reproductor nativo).
+    headers: HashMap<String, String>,
 }
 
 /// Resuelve un servidor. Con `rd = true` sólo se usa Real-Debrid.
@@ -612,11 +614,11 @@ async fn resolve(st: AppState<'_>, url: String, slug: Option<String>, episode: O
         resolver::resolve(&st.http, &cfg, &url, referer.as_deref()).await.map_err(|e| format!("{e:#}"))?
     };
     if stream.kind == StreamKind::Embed {
-        return Ok(Playable { url: stream.url.clone(), path: String::new(), kind: stream.kind, via: stream.via, original: stream.url });
+        return Ok(Playable { url: stream.url.clone(), path: String::new(), kind: stream.kind, via: stream.via, original: stream.url, headers: stream.headers });
     }
     let path = st.proxy.register_path(&stream).await;
     let local = format!("http://127.0.0.1:{}{path}", st.proxy.port());
-    Ok(Playable { url: local, path, kind: stream.kind, via: stream.via, original: stream.url })
+    Ok(Playable { url: local, path, kind: stream.kind, via: stream.via, original: stream.url, headers: stream.headers })
 }
 
 /// Intro, resumen y créditos del episodio según IntroDB (vacío si no hay datos).
@@ -658,6 +660,41 @@ async fn skip_segments(st: AppState<'_>, slug: String, episode: u32) -> Res<Valu
     let v = json!({ "intro": segs.intro, "recap": segs.recap, "outro": segs.outro, "imdb": imdb, "season": season, "episode": number });
     st.skip_cache.lock().await.insert(key, v.clone());
     Ok(v)
+}
+
+/// Reproduce con ExoPlayer (Android) y espera a que se cierre.
+#[tauri::command]
+async fn native_play(app: tauri::AppHandle, args: Value) -> Res<tauri_plugin_exoplayer::PlayResult> {
+    #[cfg(target_os = "android")]
+    {
+        let g = |k: &str| args.get(k).and_then(Value::as_f64).unwrap_or(-1.0);
+        let s = |k: &str| args.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+        let b = |k: &str| args.get(k).and_then(Value::as_bool).unwrap_or(false);
+        let headers: HashMap<String, String> = args.get("headers").cloned().and_then(|h| serde_json::from_value(h).ok()).unwrap_or_default();
+        let pa = tauri_plugin_exoplayer::PlayArgs {
+            url: s("url"),
+            headers,
+            title: s("title"),
+            subtitle: s("subtitle"),
+            start: g("start").max(0.0),
+            kind: s("kind"),
+            intro_start: g("intro_start"),
+            intro_end: g("intro_end"),
+            recap_start: g("recap_start"),
+            recap_end: g("recap_end"),
+            has_next: b("has_next"),
+            has_prev: b("has_prev"),
+        };
+        let handle = app.clone();
+        return tauri::async_runtime::spawn_blocking(move || handle.state::<tauri_plugin_exoplayer::ExoPlayer<tauri::Wry>>().play(pa))
+            .await
+            .map_err(e2s)?;
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (app, args);
+        Err("el reproductor nativo sólo existe en Android".into())
+    }
 }
 
 /// Estado de la descarga anticipada del vídeo actual (para el registro).
@@ -1246,6 +1283,7 @@ pub fn run() {
 
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_exoplayer::init())
         .register_asynchronous_uri_scheme_protocol("stream", |ctx, req, responder| {
             let Some(core) = ctx.app_handle().try_state::<Arc<Core>>().map(|s| s.inner().clone()) else {
                 responder.respond(http_response(503, vec![], b"iniciando".to_vec()));
@@ -1343,6 +1381,7 @@ pub fn run() {
             trakt_trending,
             rd_enabled,
             stream_status,
+            native_play,
             skip_segments,
             phone_setup_start,
             phone_setup_poll,
