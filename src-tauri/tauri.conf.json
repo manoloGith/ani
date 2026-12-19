@@ -27,7 +27,7 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["nsis", "msi"],
+    "targets": ["nsis"],
     "category": "Entertainment",
     "shortDescription": "Anime tipo Netflix con Trakt.tv",
     "icon": [
