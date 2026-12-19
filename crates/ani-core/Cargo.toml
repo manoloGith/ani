@@ -19,6 +19,7 @@ base64 = "0.22"
 url = "2"
 axum = { version = "0.8", default-features = false, features = ["tokio", "http1", "query", "form"] }
 futures-util = "0.3"
+bytes = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
 rand = "0.9"
 percent-encoding = "2"

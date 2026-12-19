@@ -13,6 +13,7 @@ pub mod http;
 pub mod jkanime;
 pub mod meta;
 pub mod models;
+pub mod prefetch;
 pub mod proxy;
 pub mod realdebrid;
 pub mod resolver;

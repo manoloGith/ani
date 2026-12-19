@@ -1495,7 +1495,10 @@ const player = {
     for (let i = 0; i < v.buffered.length; i++) if (v.buffered.start(i) <= v.currentTime && v.buffered.end(i) >= v.currentTime) ahead = v.buffered.end(i) - v.currentTime;
     const q = v.getVideoPlaybackQuality ? v.getVideoPlaybackQuality() : null;
     const drop = q && q.totalVideoFrames ? ` · fotogramas perdidos ${q.droppedVideoFrames}/${q.totalVideoFrames} (${Math.round((q.droppedVideoFrames / q.totalVideoFrames) * 100)} %)` : '';
-    this.log(`Estado: ${v.videoWidth}x${v.videoHeight} · colchón ${Math.round(ahead)} s · esperas ${this.stalls || 0}${drop} · ${this.how || ''}`);
+    invoke('stream_status').catch(() => null).then((st) => {
+      const dl = st ? ` · descargado ${Math.round(st.percent)} % de ${st.total_mb} MB${st.failed ? ' (falló)' : ''}` : '';
+      this.log(`Estado: ${v.videoWidth}x${v.videoHeight} · colchón ${Math.round(ahead)} s · esperas ${this.stalls || 0}${drop}${dl} · ${this.how || ''}`);
+    });
   },
 
   buffering(on) {

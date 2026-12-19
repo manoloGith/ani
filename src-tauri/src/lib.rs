@@ -617,6 +617,15 @@ async fn resolve(st: AppState<'_>, url: String, slug: Option<String>, episode: O
     Ok(Playable { url: local, path, kind: stream.kind, via: stream.via, original: stream.url })
 }
 
+/// Estado de la descarga anticipada del vídeo actual (para el registro).
+#[tauri::command]
+async fn stream_status(st: AppState<'_>) -> Res<Value> {
+    Ok(match st.proxy.prefetch_status() {
+        Some((pct, mb, failed)) => json!({ "percent": pct, "total_mb": mb, "failed": failed }),
+        None => Value::Null,
+    })
+}
+
 #[tauri::command]
 async fn rd_enabled(st: AppState<'_>) -> Res<bool> {
     let s = st.store.settings();
@@ -1284,6 +1293,7 @@ pub fn run() {
             rd_logout,
             trakt_trending,
             rd_enabled,
+            stream_status,
             phone_setup_start,
             phone_setup_poll,
             phone_setup_stop,

@@ -6,6 +6,7 @@
 //! reescribe las listas HLS para que segmentos y claves también pasen por él.
 
 use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::Result;
@@ -27,6 +28,15 @@ const MAX_PLAYLIST: usize = 8 * 1024 * 1024;
 struct Sessions {
     map: HashMap<String, HashMap<String, String>>,
     order: VecDeque<String>,
+    /// Sesiones cuyo vídeo (MP4) se descarga por adelantado: id → url.
+    prefetch: HashMap<String, String>,
+}
+
+/// Descarga anticipada en curso (sólo una: la del vídeo que se está viendo).
+#[derive(Default)]
+struct Current {
+    id: String,
+    started: Option<Arc<tokio::sync::OnceCell<Option<Arc<crate::prefetch::Download>>>>>,
 }
 
 #[derive(Clone)]
@@ -35,6 +45,8 @@ struct AppState {
     sessions: Arc<RwLock<Sessions>>,
     port: u16,
     ahead: Arc<std::sync::Mutex<ReadAhead>>,
+    current: Arc<std::sync::Mutex<Current>>,
+    cache_dir: PathBuf,
 }
 
 type Cell = Arc<tokio::sync::OnceCell<Arc<Buffered>>>;
@@ -65,7 +77,8 @@ impl Proxy {
     pub async fn start(client: reqwest::Client) -> Result<Self> {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let port = listener.local_addr()?.port();
-        let state = AppState { client, sessions: Default::default(), port, ahead: Default::default() };
+        let cache_dir = std::env::temp_dir().join("ani-video");
+        let state = AppState { client, sessions: Default::default(), port, ahead: Default::default(), current: Default::default(), cache_dir };
         let app = Router::new()
             .route("/s/{id}", get(handle).options(preflight))
             .with_state(state.clone());
@@ -97,14 +110,25 @@ impl Proxy {
         {
             let mut s = self.state.sessions.write().await;
             s.map.insert(id.clone(), stream.headers.clone());
+            if stream.kind == StreamKind::Mp4 {
+                s.prefetch.insert(id.clone(), stream.url.clone());
+            }
             s.order.push_back(id.clone());
             while s.order.len() > MAX_SESSIONS {
                 if let Some(old) = s.order.pop_front() {
                     s.map.remove(&old);
+                    s.prefetch.remove(&old);
                 }
             }
         }
         path_for(&id, &stream.url)
+    }
+
+    /// Estado de la descarga anticipada actual: (porcentaje, MB totales, falló).
+    pub fn prefetch_status(&self) -> Option<(f64, u64, bool)> {
+        let cur = self.state.current.lock().unwrap();
+        let d = cur.started.as_ref()?.get()?.as_ref()?;
+        Some((d.percent(), d.total / 1_048_576, d.failed.load(std::sync::atomic::Ordering::SeqCst)))
     }
 
     async fn session(&self, id: &str) -> Option<HashMap<String, String>> {
@@ -321,11 +345,70 @@ fn error(status: StatusCode, msg: impl Into<String>) -> Response<Body> {
     r
 }
 
+/// Descarga anticipada de la sesión (la arranca la primera vez). `None` si no aplica o falló.
+async fn download_for(st: &AppState, id: &str, url: &str, headers: &HashMap<String, String>) -> Option<Arc<crate::prefetch::Download>> {
+    if st.sessions.read().await.prefetch.get(id).map(|u| u == url) != Some(true) {
+        return None;
+    }
+    let cell = {
+        let mut cur = st.current.lock().unwrap();
+        if cur.id != id || cur.started.is_none() {
+            // Otro vídeo: se cancela la descarga anterior.
+            if let Some(old) = cur.started.take().and_then(|c| c.get().cloned().flatten()) {
+                old.cancel();
+            }
+            cur.id = id.to_string();
+            cur.started = Some(Default::default());
+        }
+        cur.started.clone().unwrap()
+    };
+    let (client, dir, url2, h2) = (st.client.clone(), st.cache_dir.clone(), url.to_string(), headers.clone());
+    cell.get_or_init(|| async move {
+        match crate::prefetch::Download::start(client, &url2, h2, &dir).await {
+            Ok(d) => Some(d),
+            Err(e) => {
+                tracing::info!("sin descarga anticipada: {e:#}");
+                None
+            }
+        }
+    })
+    .await
+    .clone()
+    .filter(|d| !d.is_stopped() && !d.failed.load(std::sync::atomic::Ordering::SeqCst))
+}
+
+fn serve_download(d: &Arc<crate::prefetch::Download>, range: Option<&HeaderValue>) -> Response<Body> {
+    let wanted = range.and_then(|r| r.to_str().ok()).and_then(parse_range);
+    let (start, end) = match wanted {
+        Some((s, e)) => (s, e.unwrap_or(d.total - 1).min(d.total - 1)),
+        None => (0, d.total - 1),
+    };
+    if start >= d.total {
+        let mut r = error(StatusCode::RANGE_NOT_SATISFIABLE, "");
+        r.headers_mut().insert(header::CONTENT_RANGE, HeaderValue::from_str(&format!("bytes */{}", d.total)).unwrap());
+        return r;
+    }
+    let mut r = Response::new(Body::from_stream(d.body(start, end)));
+    let h = r.headers_mut();
+    h.insert(header::CONTENT_TYPE, HeaderValue::from_str(&d.content_type).unwrap_or(HeaderValue::from_static("video/mp4")));
+    h.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    h.insert(header::CONTENT_LENGTH, HeaderValue::from(end - start + 1));
+    if wanted.is_some() {
+        h.insert(header::CONTENT_RANGE, HeaderValue::from_str(&format!("bytes {start}-{end}/{}", d.total)).unwrap());
+        *r.status_mut() = StatusCode::PARTIAL_CONTENT;
+    }
+    cors(r.headers_mut());
+    r
+}
+
 async fn handle(State(st): State<AppState>, Path(id): Path<String>, Query(q): Query<Q>, req_headers: HeaderMap) -> Response<Body> {
     let headers = match st.sessions.read().await.map.get(&id).cloned() {
         Some(h) => h,
         None => return error(StatusCode::NOT_FOUND, "sesión de stream desconocida"),
     };
+    if let Some(d) = download_for(&st, &id, &q.u, &headers).await {
+        return serve_download(&d, req_headers.get(header::RANGE));
+    }
     let mut req = st.client.get(&q.u);
     for (k, v) in &headers {
         req = req.header(k.as_str(), v.as_str());
@@ -480,6 +563,50 @@ mod tests {
         let text = String::from_utf8(r.body).unwrap();
         assert!(text.contains("/s/") && text.contains("seg1%2Ets"), "{text}");
         assert_eq!(p.fetch_buffered("nope", &url, None).await.status, 404);
+    }
+
+    /// Origen que respeta `Range` (como Real-Debrid).
+    async fn ranged_origin(data: Arc<Vec<u8>>) -> u16 {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        let app = Router::new().route(
+            "/f.mp4",
+            get(move |h: HeaderMap| {
+                let data = data.clone();
+                async move {
+                    let total = data.len() as u64;
+                    let (s, e) = h.get(header::RANGE).and_then(|v| v.to_str().ok()).and_then(parse_range).map(|(s, e)| (s, e.unwrap_or(total - 1).min(total - 1))).unwrap_or((0, total - 1));
+                    let mut r = Response::new(Body::from(data[s as usize..=e as usize].to_vec()));
+                    *r.status_mut() = StatusCode::PARTIAL_CONTENT;
+                    r.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("video/mp4"));
+                    r.headers_mut().insert(header::CONTENT_RANGE, HeaderValue::from_str(&format!("bytes {s}-{e}/{total}")).unwrap());
+                    r
+                }
+            }),
+        );
+        tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+        port
+    }
+
+    #[tokio::test]
+    async fn prefetch_serves_ranges() {
+        let data: Arc<Vec<u8>> = Arc::new((0..(crate::prefetch::PIECE as usize * 5 + 12345)).map(|i| (i * 7 % 253) as u8).collect());
+        let port = ranged_origin(data.clone()).await;
+        let p = Proxy::start(reqwest::Client::new()).await.unwrap();
+        let s = Stream { url: format!("http://127.0.0.1:{port}/f.mp4"), kind: StreamKind::Mp4, headers: Default::default(), via: "".into(), title: None };
+        let local = p.register(&s).await;
+        let c = reqwest::Client::new();
+        let r = c.get(&local).header("Range", "bytes=0-").send().await.unwrap();
+        assert_eq!(r.status(), 206);
+        let body = r.bytes().await.unwrap();
+        assert_eq!(body.len(), data.len());
+        assert!(body[..] == data[..]);
+        let off = crate::prefetch::PIECE as usize * 3 + 100;
+        let r = c.get(&local).header("Range", format!("bytes={off}-{}", off + 5000)).send().await.unwrap();
+        assert_eq!(r.headers().get("content-range").unwrap().to_str().unwrap(), format!("bytes {off}-{}/{}", off + 5000, data.len()));
+        assert!(r.bytes().await.unwrap()[..] == data[off..=off + 5000]);
+        let (pct, _, failed) = p.prefetch_status().unwrap();
+        assert!(!failed && pct > 0.0);
     }
 
     #[tokio::test]
