@@ -21,6 +21,11 @@ pub fn build_client() -> reqwest::Client {
 pub fn build_stream_client() -> reqwest::Client {
     reqwest::Client::builder()
         .user_agent(USER_AGENT)
+        // Sin descompresión: los rangos de bytes deben llegar tal cual al reproductor.
+        .no_gzip()
+        .no_brotli()
+        .tcp_nodelay(true)
+        .pool_idle_timeout(Duration::from_secs(90))
         .connect_timeout(Duration::from_secs(20))
         .redirect(reqwest::redirect::Policy::limited(10))
         .build()

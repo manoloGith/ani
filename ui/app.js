@@ -1026,7 +1026,7 @@ async function renderSettings(_m, token) {
   const traktBox = h('div');
   const drawTrakt = (st) => {
     traktBox.replaceChildren(...[
-      field('Estado', h('span', {}, st.connected ? `Vinculado${st.username ? ` como ${st.username}` : ''}` : st.configured ? 'Sin vincular' : 'Falta el Client ID de Trakt')),
+      field('Estado', h('span', {}, st.connected ? `Conectado${st.username ? ` como ${st.username}` : ''}` : st.configured ? 'Sin conectar: pulsa «Vincular con Trakt», escanea el QR con el móvil y aprueba' : 'Falta el Client ID de Trakt')),
       !st.configured ? h('p', { class: 'muted' }, 'Esta versión no trae Client ID de Trakt integrado. Pulsa «Configurar desde el móvil», crea una app en Trakt desde el teléfono y pega su Client ID. Sólo hace falta una vez.') : null,
       h('div', { class: 'row-btns', style: { margin: '10px 0' } },
         st.connected
@@ -1084,6 +1084,7 @@ async function renderSettings(_m, token) {
     h('section', { class: 'section' }, h('h2', {}, 'Real-Debrid (opcional)'),
       h('p', { class: 'muted' }, 'Si está activo y vinculado, el reproductor prueba primero todos los servidores a través de Real-Debrid (verás «Abriendo con Real-Debrid: servidor …»). Si ninguno funciona, vuelve a probarlos sin Real-Debrid.'),
       toggle(s, 'realdebrid_enabled', 'Usar Real-Debrid para reproducir'),
+      toggle(s, 'realdebrid_prefer_hls', 'Versión ligera (HLS de Real-Debrid)', 'Real-Debrid convierte el vídeo a H.264. Actívalo si el vídeo se corta aunque la barra gris vaya muy por delante: el original puede ser demasiado pesado de decodificar (H.265, 10 bits).'),
       rdBox,
       text(s, 'realdebrid_token', 'Token de API (alternativa al QR)', 'Lo tienes en real-debrid.com/apitoken.', 'password')),
     h('section', { class: 'section' }, h('h2', {}, 'Trakt.tv'),
@@ -1282,6 +1283,8 @@ const player = {
     $('#p-sub').textContent = `Episodio ${ep}`;
     this.logLines = [];
     this.started = false;
+    this.stalls = 0;
+    this.statTick = 0;
     $('#player-log').replaceChildren();
     this.log(`Episodio ${ep} de ${this.card.title}`);
     this.status('Buscando servidores…');
@@ -1391,17 +1394,15 @@ const player = {
     const base = streamBase();
     const internal = r.path && base ? base + r.path : null;
     const cands = [];
-    if (state.info?.platform === 'android') {
-      cands.push(['servidor local', r.url]);
-      if (internal) cands.push(['protocolo interno', internal]);
-    } else {
-      if (internal) cands.push(['protocolo interno', internal]);
-      cands.push(['servidor local', r.url]);
-    }
+    // Primero el servidor local (transmite de forma continua y fuera del hilo de la
+    // interfaz); el protocolo interno queda de reserva si el puerto local falla.
+    cands.push(['servidor local', r.url]);
+    if (internal) cands.push(['protocolo interno', internal]);
     for (const [how, url] of cands) {
       if (session !== this.session) return false;
       const res = await this.loadUrl({ ...r, url }, session);
       if (res === true) {
+        this.how = how;
         this.log(`Reproduciendo ${name} vía ${r.via} (${how}).`, 'ok');
         $('#p-sub').textContent = `Episodio ${this.ep} · ${name} · ${r.via}`;
         return true;
@@ -1482,6 +1483,19 @@ const player = {
     v.removeAttribute('src');
     v.load();
     $('#embed').src = 'about:blank';
+  },
+
+  /** Diagnóstico periódico en el registro: colchón, cortes y fotogramas perdidos. */
+  stats() {
+    const v = this.video();
+    if (!this.started || v.paused) return;
+    this.statTick = (this.statTick || 0) + 1;
+    if (this.statTick % 3 !== 1) return; // cada ~30 s
+    let ahead = 0;
+    for (let i = 0; i < v.buffered.length; i++) if (v.buffered.start(i) <= v.currentTime && v.buffered.end(i) >= v.currentTime) ahead = v.buffered.end(i) - v.currentTime;
+    const q = v.getVideoPlaybackQuality ? v.getVideoPlaybackQuality() : null;
+    const drop = q && q.totalVideoFrames ? ` · fotogramas perdidos ${q.droppedVideoFrames}/${q.totalVideoFrames} (${Math.round((q.droppedVideoFrames / q.totalVideoFrames) * 100)} %)` : '';
+    this.log(`Estado: ${v.videoWidth}x${v.videoHeight} · colchón ${Math.round(ahead)} s · esperas ${this.stalls || 0}${drop} · ${this.how || ''}`);
   },
 
   buffering(on) {
@@ -1662,7 +1676,7 @@ const player = {
       this.scrobble('start');
       this.scrobbled = true;
       clearInterval(this.saveTimer);
-      this.saveTimer = setInterval(() => this.saveProgress(), 10000);
+      this.saveTimer = setInterval(() => { this.saveProgress(); this.stats(); }, 10000);
     });
     v.addEventListener('pause', () => {
       $('#p-play').textContent = '▶';
@@ -1677,7 +1691,9 @@ const player = {
       this.showNextCard();
     });
     // Con el vídeo ya empezado, al recargar sólo se ve el círculo, sin textos.
-    v.addEventListener('waiting', () => { if (this.started) this.buffering(true); else this.status('Cargando…'); });
+    v.addEventListener('waiting', () => {
+      if (this.started) { this.stalls = (this.stalls || 0) + 1; this.buffering(true); } else this.status('Cargando…');
+    });
     v.addEventListener('playing', () => { this.started = true; this.status(null); });
 
     $('#p-back').onclick = () => history.back();

@@ -94,6 +94,8 @@ impl Core {
                         d
                     }
                 };
+                let mut rd = rd;
+                rd.prefer_hls = s.realdebrid_prefer_hls;
                 cfg.realdebrid = Some(rd);
                 cfg.rd_domains = domains;
             }

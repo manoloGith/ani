@@ -195,10 +195,25 @@ impl Trakt {
                 tokens.username = self.username(&tokens.access_token).await.ok();
                 Ok(PollResult::Done { tokens })
             }
-            400 => Ok(PollResult::Pending),
+            400 => {
+                // "authorization_pending" es lo normal; otro error (cliente inválido…) se informa.
+                let body = resp.text().await.unwrap_or_default().to_lowercase();
+                if body.contains("invalid_client") || body.contains("unauthorized_client") || body.contains("invalid_grant") {
+                    bail!("Trakt rechaza la app ({}). Revisa el Client ID y, si tu app de Trakt tiene Client Secret, ponlo también.", body.chars().take(120).collect::<String>());
+                }
+                Ok(PollResult::Pending)
+            }
             429 => Ok(PollResult::SlowDown),
             404 | 409 | 410 => Ok(PollResult::Expired),
             418 => Ok(PollResult::Denied),
+            401 | 403 => {
+                let body = resp.text().await.unwrap_or_default();
+                bail!(
+                    "Trakt rechaza el {} ({}). Si tu app de Trakt muestra Client Secret, ponlo en Ajustes → Trakt → Opciones avanzadas.",
+                    if self.client_secret.is_empty() { "Client ID sin secreto" } else { "Client ID o el Client Secret" },
+                    body.chars().take(120).collect::<String>()
+                )
+            }
             s => Err(anyhow!("Trakt respondió {s} al pedir el token")),
         }
     }

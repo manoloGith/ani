@@ -50,6 +50,8 @@ pub struct RdUser {
 pub struct RealDebrid {
     client: reqwest::Client,
     token: String,
+    /// Usar siempre la versión HLS transcodificada (H.264), más ligera de decodificar.
+    pub prefer_hls: bool,
 }
 
 fn now() -> i64 {
@@ -75,7 +77,7 @@ async fn json_or_err(resp: reqwest::Response) -> Result<Value> {
 impl RealDebrid {
     pub fn new(client: reqwest::Client, token: &str) -> Option<Self> {
         let token = token.trim();
-        (!token.is_empty()).then(|| Self { client, token: token.to_string() })
+        (!token.is_empty()).then(|| Self { client, token: token.to_string(), prefer_hls: false })
     }
 
     pub async fn user(&self) -> Result<RdUser> {
@@ -109,7 +111,7 @@ impl RealDebrid {
         let mime = v.get("mimeType").and_then(Value::as_str).unwrap_or("").to_lowercase();
         let fname = v.get("filename").and_then(Value::as_str).unwrap_or("").to_lowercase();
         let playable = mime.contains("mp4") || mime.contains("webm") || fname.ends_with(".mp4") || fname.ends_with(".webm") || fname.ends_with(".m3u8");
-        if !playable {
+        if !playable || self.prefer_hls {
             if let Some(id) = v.get("id").and_then(Value::as_str) {
                 match self.transcode(id).await {
                     Ok(hls) => return Ok(Stream { url: hls, kind: StreamKind::Hls, headers: Default::default(), via: "Real-Debrid (HLS)".into(), title: v.get("filename").and_then(Value::as_str).map(str::to_string) }),

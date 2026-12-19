@@ -51,6 +51,8 @@ pub struct Settings {
     pub realdebrid_enabled: bool,
     /// Token de API de real-debrid.com/apitoken (alternativa al QR).
     pub realdebrid_token: String,
+    /// Pedir a Real-Debrid la versión HLS transcodificada en vez del archivo original.
+    pub realdebrid_prefer_hls: bool,
 }
 
 impl Default for Settings {
@@ -70,6 +72,7 @@ impl Default for Settings {
             tmdb_api_key: String::new(),
             realdebrid_enabled: false,
             realdebrid_token: String::new(),
+            realdebrid_prefer_hls: false,
         }
     }
 }
