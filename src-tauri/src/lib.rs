@@ -665,7 +665,10 @@ async fn skip_segments(st: AppState<'_>, slug: String, episode: u32) -> Res<Valu
 async fn stream_status(st: AppState<'_>) -> Res<Value> {
     Ok(match st.proxy.prefetch_status() {
         Some((pct, mb, failed)) => json!({ "percent": pct, "total_mb": mb, "failed": failed }),
-        None => Value::Null,
+        None => match st.proxy.prefetch_error() {
+            Some(e) => json!({ "error": e }),
+            None => Value::Null,
+        },
     })
 }
 
@@ -1259,7 +1262,9 @@ pub fn run() {
             let data_dir_ui = data_dir.join("webview");
             let store = Store::open(&data_dir)?;
             let http = ani_core::http::build_client();
-            let proxy = tauri::async_runtime::block_on(Proxy::start(ani_core::http::build_stream_client()))?;
+            // Descarga anticipada de vídeo: caché de la app (en Android /data/local/tmp no es escribible).
+            let video_cache = app.path().app_cache_dir().map(|d| d.join("video")).unwrap_or_else(|_| std::env::temp_dir().join("ani-video"));
+            let proxy = tauri::async_runtime::block_on(Proxy::start_with(ani_core::http::build_stream_client(), video_cache))?;
             let core = Arc::new(Core {
                 jk: RwLock::new(JkAnime::new(http.clone(), ScraperDef::embedded())),
                 scraper_source: RwLock::new("embebido".into()),

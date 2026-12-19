@@ -36,6 +36,8 @@ struct Sessions {
 #[derive(Default)]
 struct Current {
     id: String,
+    /// Por qué no se pudo usar la descarga anticipada (para el registro).
+    error: Option<String>,
     started: Option<Arc<tokio::sync::OnceCell<Option<Arc<crate::prefetch::Download>>>>>,
 }
 
@@ -75,9 +77,14 @@ struct Q {
 impl Proxy {
     /// Arranca el proxy en un puerto libre. Debe llamarse dentro de un runtime Tokio.
     pub async fn start(client: reqwest::Client) -> Result<Self> {
+        Self::start_with(client, std::env::temp_dir().join("ani-video")).await
+    }
+
+    /// Como `start`, con la carpeta donde se guarda la descarga anticipada
+    /// (en Android la carpeta temporal del sistema no es escribible).
+    pub async fn start_with(client: reqwest::Client, cache_dir: PathBuf) -> Result<Self> {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let port = listener.local_addr()?.port();
-        let cache_dir = std::env::temp_dir().join("ani-video");
         let state = AppState { client, sessions: Default::default(), port, ahead: Default::default(), current: Default::default(), cache_dir };
         let app = Router::new()
             .route("/s/{id}", get(handle).options(preflight))
@@ -125,6 +132,10 @@ impl Proxy {
     }
 
     /// Estado de la descarga anticipada actual: (porcentaje, MB totales, falló).
+    pub fn prefetch_error(&self) -> Option<String> {
+        self.state.current.lock().unwrap().error.clone()
+    }
+
     pub fn prefetch_status(&self) -> Option<(f64, u64, bool)> {
         let cur = self.state.current.lock().unwrap();
         let d = cur.started.as_ref()?.get()?.as_ref()?;
@@ -358,16 +369,18 @@ async fn download_for(st: &AppState, id: &str, url: &str, headers: &HashMap<Stri
                 old.cancel();
             }
             cur.id = id.to_string();
+            cur.error = None;
             cur.started = Some(Default::default());
         }
         cur.started.clone().unwrap()
     };
-    let (client, dir, url2, h2) = (st.client.clone(), st.cache_dir.clone(), url.to_string(), headers.clone());
+    let (client, dir, url2, h2, cur) = (st.client.clone(), st.cache_dir.clone(), url.to_string(), headers.clone(), st.current.clone());
     cell.get_or_init(|| async move {
         match crate::prefetch::Download::start(client, &url2, h2, &dir).await {
             Ok(d) => Some(d),
             Err(e) => {
                 tracing::info!("sin descarga anticipada: {e:#}");
+                cur.lock().unwrap().error = Some(format!("{e:#}"));
                 None
             }
         }

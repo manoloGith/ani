@@ -40,8 +40,13 @@ pub struct Download {
     file: PathBuf,
     pieces: Mutex<Vec<P>>,
     notify: Notify,
-    /// Trozo a partir del cual se prioriza la descarga (posición de lectura).
+    /// Trozo a partir del cual se prioriza la descarga si no hay lectores.
     want: AtomicU64,
+    /// Posición (trozo) de cada lectura abierta. El reproductor suele leer en
+    /// varias zonas a la vez (p. ej. MP4 con audio y vídeo poco intercalados):
+    /// todas avanzan en paralelo en vez de quitarse la prioridad unas a otras.
+    readers: Mutex<HashMap<u64, usize>>,
+    next_reader: AtomicU64,
     stop: AtomicBool,
     pub failed: AtomicBool,
 }
@@ -91,6 +96,8 @@ impl Download {
             pieces: Mutex::new(vec![P::Missing; n]),
             notify: Notify::new(),
             want: AtomicU64::new(0),
+            readers: Mutex::new(HashMap::new()),
+            next_reader: AtomicU64::new(1),
             stop: AtomicBool::new(false),
             failed: AtomicBool::new(false),
         });
@@ -114,9 +121,24 @@ impl Download {
 
     fn next_piece(&self) -> Option<usize> {
         let mut p = self.pieces.lock().unwrap();
-        let want = self.want.load(Ordering::SeqCst) as usize;
-        let limit = want + (MAX_AHEAD / PIECE) as usize;
-        let idx = (want..p.len().min(limit)).find(|&i| p[i] == P::Missing)?;
+        let ahead = (MAX_AHEAD / PIECE) as usize;
+        let mut starts: Vec<usize> = self.readers.lock().unwrap().values().copied().collect();
+        if starts.is_empty() {
+            starts.push(self.want.load(Ordering::SeqCst) as usize);
+        }
+        // El lector con menos colchón descargado delante va primero.
+        let mut best: Option<(usize, usize)> = None; // (colchón, trozo)
+        for st in starts {
+            let end = p.len().min(st + ahead);
+            if let Some(i) = (st..end).find(|&i| p[i] == P::Missing) {
+                let ready = (st..i).take_while(|&j| p[j] == P::Done).count();
+                if best.map(|(d, _)| ready < d).unwrap_or(true) {
+                    best = Some((ready, i));
+                }
+            }
+        }
+        // Sin nada pendiente cerca de los lectores: se completa el resto del archivo.
+        let idx = best.map(|(_, i)| i).or_else(|| p.iter().position(|x| *x == P::Missing))?;
         p[idx] = P::Busy;
         Some(idx)
     }
@@ -239,27 +261,40 @@ impl Download {
     /// Cuerpo de la respuesta para el rango `[start, end]`.
     pub fn body(self: &Arc<Self>, start: u64, end: u64) -> impl futures_util::Stream<Item = std::io::Result<Bytes>> + Send + 'static {
         self.seek(start);
-        let d = self.clone();
-        futures_util::stream::unfold(start, move |pos| {
-            let d = d.clone();
-            async move {
-                if pos > end {
-                    return None;
+        let rid = self.next_reader.fetch_add(1, Ordering::SeqCst);
+        self.readers.lock().unwrap().insert(rid, (start / PIECE) as usize);
+        self.notify.notify_waiters();
+        let guard = Arc::new(ReaderGuard { d: self.clone(), id: rid });
+        futures_util::stream::unfold((start, guard), move |(pos, guard)| async move {
+            if pos > end {
+                return None;
+            }
+            let d = guard.d.clone();
+            // La prioridad de esta lectura sigue a su posición.
+            if pos % PIECE == 0 {
+                d.readers.lock().unwrap().insert(guard.id, (pos / PIECE) as usize);
+                d.notify.notify_waiters();
+            }
+            match d.read(pos, (end - pos + 1).min(256 * 1024)).await {
+                Ok(b) => {
+                    let next = pos + b.len() as u64;
+                    Some((Ok(b), (next, guard)))
                 }
-                // La prioridad sigue a la lectura.
-                if pos % PIECE == 0 {
-                    d.want.store(pos / PIECE, Ordering::SeqCst);
-                    d.notify.notify_waiters();
-                }
-                match d.read(pos, (end - pos + 1).min(256 * 1024)).await {
-                    Ok(b) => {
-                        let next = pos + b.len() as u64;
-                        Some((Ok(b), next))
-                    }
-                    Err(e) => Some((Err(std::io::Error::other(e.to_string())), end + 1)),
-                }
+                Err(e) => Some((Err(std::io::Error::other(e.to_string())), (end + 1, guard))),
             }
         })
+    }
+}
+
+/// Quita la lectura de la lista de prioridades cuando el reproductor la cierra.
+struct ReaderGuard {
+    d: Arc<Download>,
+    id: u64,
+}
+
+impl Drop for ReaderGuard {
+    fn drop(&mut self) {
+        self.d.readers.lock().unwrap().remove(&self.id);
     }
 }
 

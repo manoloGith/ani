@@ -1330,7 +1330,8 @@ const player = {
     const lines = this.logLines.length ? this.logLines : [{ t: '', msg: 'Todavía no hay intentos.', cls: '' }];
     openModal([
       h('h2', {}, 'Registro de reproducción'),
-      h('ol', { class: 'logbox' }, lines.map((l) => h('li', { class: l.cls }, `${l.t}  ${l.msg}`))),
+      // Cada línea es enfocable para poder recorrer el registro con el mando (arriba/abajo).
+      h('ol', { class: 'logbox' }, lines.map((l) => h('li', { class: `${l.cls} focusable`, tabindex: 0 }, `${l.t}  ${l.msg}`))),
       h('div', { class: 'row-btns' }, btn('Cerrar', () => closeModal(), 'primary', { 'data-autofocus': true })),
     ]);
   },
@@ -1451,7 +1452,10 @@ const player = {
         const hls = new Hls({
           enableWorker: true,
           // Colchón amplio para que la reproducción no se corte con redes irregulares.
-          maxBufferLength: 120, maxMaxBufferLength: 600, maxBufferSize: 200 * 1000 * 1000, backBufferLength: 90,
+          // En la tele la memoria para vídeo es menor: un colchón demasiado grande provoca cortes.
+          ...(state.info?.platform === 'android'
+            ? { maxBufferLength: 45, maxMaxBufferLength: 90, maxBufferSize: 50 * 1000 * 1000, backBufferLength: 20 }
+            : { maxBufferLength: 120, maxMaxBufferLength: 600, maxBufferSize: 200 * 1000 * 1000, backBufferLength: 90 }),
           startFragPrefetch: true, fragLoadingMaxRetry: 6, manifestLoadingMaxRetry: 4, levelLoadingMaxRetry: 4,
         });
         this.hls = hls;
@@ -1504,7 +1508,7 @@ const player = {
     const q = v.getVideoPlaybackQuality ? v.getVideoPlaybackQuality() : null;
     const drop = q && q.totalVideoFrames ? ` · fotogramas perdidos ${q.droppedVideoFrames}/${q.totalVideoFrames} (${Math.round((q.droppedVideoFrames / q.totalVideoFrames) * 100)} %)` : '';
     invoke('stream_status').catch(() => null).then((st) => {
-      const dl = st ? ` · descargado ${Math.round(st.percent)} % de ${st.total_mb} MB${st.failed ? ' (falló)' : ''}` : '';
+      const dl = st?.error ? ` · sin descarga anticipada: ${st.error}` : st ? ` · descargado ${Math.round(st.percent)} % de ${st.total_mb} MB${st.failed ? ' (falló)' : ''}` : ' · sin descarga anticipada';
       this.log(`Estado: ${v.videoWidth}x${v.videoHeight} · colchón ${Math.round(ahead)} s · esperas ${this.stalls || 0}${drop}${dl} · ${this.how || ''}`);
     });
   },

@@ -261,7 +261,8 @@ body.kbd .p-progress:focus .p-knob { box-shadow: 0 0 0 4px #fff; width: 22px; he
 #player-log li { padding: 2px 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #player-log li.ok { color: #7d7; } #player-log li.err { color: #f88; } #player-log li.rd { color: #8cf; }
 .logbox { list-style: none; margin: 0; padding: 0; max-height: 60vh; overflow: auto; font-size: .9em; }
-.logbox li { padding: 4px 0; border-bottom: 1px solid #333; word-break: break-word; }
+.logbox li:focus { outline: none; background: var(--bg3); box-shadow: inset 3px 0 0 var(--accent); }
+.logbox li { padding: 4px 6px; border-bottom: 1px solid #333; word-break: break-word; }
 .logbox li.ok { color: #7d7; } .logbox li.err { color: #f88; } .logbox li.rd { color: #8cf; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .seek-flash { position: absolute; top: 50%; transform: translateY(-50%); font-size: 2em; font-weight: 800; background: rgba(0,0,0,.45); padding: .3em .7em; border-radius: 999px; pointer-events: none; animation: fade .6s forwards; }
