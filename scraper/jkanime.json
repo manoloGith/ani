@@ -1,0 +1,90 @@
+{
+  "version": 1,
+  "name": "jkanime",
+  "base_url": "https://jkanime.net",
+  "image_referer": "https://jkanime.net/",
+  "paths": {
+    "home": "/",
+    "directory": "/directorio/",
+    "page_param": "p",
+    "search": "/buscar/{q}/",
+    "search_page": "/buscar/{q}/{page}/",
+    "anime": "/{slug}/",
+    "episode": "/{slug}/{ep}/",
+    "episodes_ajax": "/ajax/episodes/{id}/{page}",
+    "nozomi_redirect": "/gsplay/redirect_post.php",
+    "nozomi_api": "/gsplay/api.php"
+  },
+  "regex": {
+    "animes_json": "(?s)var\\s+animes\\s*=\\s*(\\{.*?\\})\\s*;\\s*(?:\\n|var|</script>|$)",
+    "servers_json": "var\\s+servers\\s*=\\s*(\\[.*?\\])\\s*;",
+    "video_iframe": "video\\[\\d+\\]\\s*=\\s*['\"]<iframe[^>]*?src=\\\\?[\"']([^\"'\\\\]+)"
+  },
+  "selectors": {
+    "anime_item": ".anime__item",
+    "anime_item_link": "h5 a[href], a[href]",
+    "anime_item_title": "h5",
+    "anime_item_kind": ".anime__item__text ul li, .anime__item__text li",
+    "next_page": "a[rel=next], .pagination a.next, a.nav-next",
+    "details_title": ".anime_info h3, .anime__details__title h3, .anime_info h1, h1",
+    "details_image": ".anime_info img, .anime__details__pic, .anime_pic img",
+    "details_banner": ".hero, .banner, .anime_banner, [data-bg], .anime__details__content .set-bg",
+    "details_synopsis": ".anime_info .scroll, .scroll, .sinopsis, p.tab, .anime__details__text p",
+    "details_info_item": "li",
+    "details_info_label": "span",
+    "details_related": ".aninfo a[href], .relacionados a[href], .related a[href]",
+    "status_finished": ".finished",
+    "status_airing": ".currently, .enemision",
+    "anime_id": "[data-anime]",
+    "anime_id_attr": "data-anime",
+    "csrf_token": "meta[name=csrf-token]",
+    "episode_title": ".anime_info h3, .breadcrumb h1, h1",
+    "player_iframe": "iframe[src]"
+  },
+  "json_fields": {
+    "slug": ["slug"],
+    "url": ["url"],
+    "title": ["title", "name", "nombre"],
+    "image": ["image", "thumbnail", "poster", "imagen"],
+    "synopsis": ["synopsis", "sinopsis", "description"],
+    "kind": ["type", "tipo"],
+    "status": ["estado", "status"],
+    "episode_number": ["number"],
+    "episode_title": ["title", "name"],
+    "episode_image": ["image", "thumbnail"],
+    "episode_date": ["timestamp", "created_at", "date"]
+  },
+  "info_labels": {
+    "genres": ["genero", "género"],
+    "kind": ["tipo"],
+    "studios": ["studio", "estudio"],
+    "aired": ["emitido", "estreno", "fecha"],
+    "status": ["estado"],
+    "episodes": ["episodio"]
+  },
+  "languages": { "1": "JAP", "3": "LAT", "4": "CHIN" },
+  "own_player_markers": ["jkplayer", "um.php", "um2.php", "jkmedia"],
+  "reserved_paths": [
+    "directorio", "buscar", "horario", "genero", "letra", "tipo", "ajax", "login", "register",
+    "perfil", "user", "assets", "cdn-cgi", "jkplayer", "gsplay", "um", "um2", "top", "ranking",
+    "noticias", "contacto", "terminos", "politica", "dmca", "app", "lista", "temporada", "api",
+    "stream", "favoritos", "historial", "logout", "password", "cuenta", "emision", "estrenos"
+  ],
+  "server_names": [
+    ["um2.php", "Nozomi"], ["um.php", "Desu"], ["jkmedia", "Desuka"], ["jkplayer", "JK"],
+    ["ok.ru", "Okru"], ["streamwish", "StreamWish"], ["filemoon", "Filemoon"], ["mp4upload", "Mp4Upload"],
+    ["streamtape", "StreamTape"], ["mixdrop", "Mixdrop"], ["voe", "Voe"], ["mega.nz", "Mega"],
+    ["dood", "Doodstream"], ["vidhide", "VidHide"]
+  ],
+  "server_priority": ["desu", "nozomi", "desuka", "streamwish", "filemoon", "okru", "mp4upload", "voe", "streamtape", "mixdrop", "vidhide", "mega"],
+  "filters": {
+    "genero": [["", "Todos"], ["accion", "Acción"], ["aventura", "Aventura"], ["autos", "Autos"], ["comedia", "Comedia"], ["dementia", "Dementia"], ["demonios", "Demonios"], ["misterio", "Misterio"], ["drama", "Drama"], ["ecchi", "Ecchi"], ["fantasia", "Fantasía"], ["juegos", "Juegos"], ["historico", "Histórico"], ["terror", "Terror"], ["nios", "Niños"], ["magia", "Magia"], ["artes-marciales", "Artes marciales"], ["mecha", "Mecha"], ["musica", "Música"], ["parodia", "Parodia"], ["samurai", "Samurái"], ["romance", "Romance"], ["colegial", "Colegial"], ["sci-fi", "Ciencia ficción"], ["shoujo", "Shoujo"], ["shoujo-ai", "Shoujo Ai"], ["shounen", "Shounen"], ["shounen-ai", "Shounen Ai"], ["space", "Espacio"], ["deportes", "Deportes"], ["super-poderes", "Superpoderes"], ["vampiros", "Vampiros"], ["harem", "Harem"], ["cosas-de-la-vida", "Recuentos de la vida"], ["sobrenatural", "Sobrenatural"], ["militar", "Militar"], ["policial", "Policial"], ["psicologico", "Psicológico"], ["thriller", "Thriller"], ["seinen", "Seinen"], ["josei", "Josei"], ["latino", "Español latino"], ["isekai", "Isekai"]],
+    "demografia": [["", "Todas"], ["nios", "Niños"], ["shoujo", "Shoujo"], ["shounen", "Shounen"], ["seinen", "Seinen"], ["josei", "Josei"]],
+    "categoria": [["", "Todas"], ["donghua", "Donghua"], ["latino", "Latino"]],
+    "tipo": [["", "Todos"], ["animes", "Series"], ["peliculas", "Películas"], ["especiales", "Especiales"], ["ovas", "OVAs"], ["onas", "ONAs"]],
+    "estado": [["", "Todos"], ["emision", "En emisión"], ["finalizados", "Finalizados"], ["estrenos", "Por estrenar"]],
+    "temporada": [["", "Todas"], ["primavera", "Primavera"], ["verano", "Verano"], ["otoño", "Otoño"], ["invierno", "Invierno"]],
+    "filtro": [["", "Por fecha"], ["nombre", "Por nombre"], ["popularidad", "Por popularidad"]],
+    "orden": [["", "Descendente"], ["asc", "Ascendente"]]
+  }
+}

@@ -1,0 +1,25 @@
+[workspace]
+resolver = "2"
+members = ["crates/ani-core", "crates/ani-resolver", "src-tauri"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+ani-core = { path = "crates/ani-core" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "sync", "time", "net", "fs", "io-util"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots", "cookies", "json", "stream", "gzip", "brotli", "http2", "charset"] }
+anyhow = "1"
+thiserror = "2"
+tracing = "0.1"
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+panic = "abort"
+strip = true

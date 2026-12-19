@@ -1,0 +1,24 @@
+[package]
+name = "ani"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Ani: app tipo Netflix para ver anime de jkanime con seguimiento en Trakt.tv"
+
+[lib]
+name = "ani_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+ani-core.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tauri = { version = "2", features = [] }
+tauri-plugin-opener = "2"

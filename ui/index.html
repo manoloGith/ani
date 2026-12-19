@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="referrer" content="no-referrer" />
+  <title>Ani</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header id="topbar">
+    <div class="brand">ANI</div>
+    <nav id="mainnav" aria-label="Principal">
+      <a class="nav-item focusable" data-route="#/" href="#/">Inicio</a>
+      <a class="nav-item focusable" data-route="#/explorar" href="#/explorar">Explorar</a>
+      <a class="nav-item focusable" data-route="#/buscar" href="#/buscar">Buscar</a>
+      <a class="nav-item focusable" data-route="#/lista" href="#/lista">Mi lista</a>
+      <a class="nav-item focusable" data-route="#/ajustes" href="#/ajustes">Ajustes</a>
+    </nav>
+  </header>
+
+  <main id="view" tabindex="-1"></main>
+
+  <div id="player" hidden>
+    <video id="video" playsinline preload="auto"></video>
+    <iframe id="embed" hidden allow="autoplay; fullscreen; encrypted-media" allowfullscreen referrerpolicy="no-referrer"></iframe>
+    <div id="player-loading" class="spinner-wrap" hidden><div class="spinner"></div><div id="player-status"></div></div>
+    <div id="player-ui">
+      <div class="p-top">
+        <button class="p-btn focusable" id="p-back" aria-label="Volver">‹ Volver</button>
+        <div class="p-title"><div id="p-title"></div><div id="p-sub" class="muted"></div></div>
+      </div>
+      <div class="p-bottom">
+        <div class="p-progress focusable" id="p-progress" tabindex="0" role="slider" aria-label="Posición">
+          <div class="p-buffer" id="p-buffer"></div>
+          <div class="p-fill" id="p-fill"></div>
+          <div class="p-knob" id="p-knob"></div>
+        </div>
+        <div class="p-row">
+          <span id="p-time" class="p-time">0:00 / 0:00</span>
+          <div class="p-controls">
+            <button class="p-btn focusable" id="p-prev" aria-label="Episodio anterior">⏮</button>
+            <button class="p-btn focusable" id="p-rew" aria-label="Retroceder 10 segundos">↺ 10</button>
+            <button class="p-btn p-main focusable" id="p-play" aria-label="Reproducir o pausar">❚❚</button>
+            <button class="p-btn focusable" id="p-fwd" aria-label="Avanzar 10 segundos">10 ↻</button>
+            <button class="p-btn focusable" id="p-next" aria-label="Siguiente episodio">⏭</button>
+          </div>
+          <div class="p-controls">
+            <button class="p-btn focusable" id="p-servers">Servidores</button>
+            <button class="p-btn focusable" id="p-full" aria-label="Pantalla completa">⛶</button>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div id="p-next-card" hidden>
+      <div>Siguiente episodio en <span id="p-next-count">10</span>…</div>
+      <div class="row-btns">
+        <button class="btn primary focusable" id="p-next-now">Ver ahora</button>
+        <button class="btn focusable" id="p-next-cancel">Cancelar</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="modal-root"></div>
+  <div id="toast" role="status" aria-live="polite"></div>
+
+  <script src="vendor/hls.min.js"></script>
+  <script src="dev-mock.js"></script>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

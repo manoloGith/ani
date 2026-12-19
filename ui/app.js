@@ -1,0 +1,1367 @@
+// Ani — lógica de la interfaz.
+// Funciona con mando (Android TV), teclado, ratón y pantalla táctil (Surface).
+
+const invoke = (cmd, args = {}) => window.__TAURI__.core.invoke(cmd, args);
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+
+const state = {
+  info: null,
+  settings: null,
+  homeCache: null,
+  homeAt: 0,
+  filters: null,
+  explore: { filters: {}, page: 1, items: [], hasNext: false },
+  search: { query: '', items: [], page: 1, hasNext: false },
+  focusMemory: {},
+  animeCache: new Map(),
+};
+
+// ============================================================ utilidades DOM
+
+function h(tag, attrs = {}, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v == null || v === false) continue;
+    if (k === 'class') el.className = v;
+    else if (k === 'html') el.innerHTML = v;
+    else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (k === 'dataset') Object.assign(el.dataset, v);
+    else if (k === 'style' && typeof v === 'object') Object.assign(el.style, v);
+    else el.setAttribute(k, v === true ? '' : v);
+  }
+  for (const k of kids.flat()) {
+    if (k == null || k === false) continue;
+    el.append(k instanceof Node ? k : document.createTextNode(String(k)));
+  }
+  return el;
+}
+
+function btn(label, onclick, cls = '', attrs = {}) {
+  return h('button', { class: `btn focusable ${cls}`, onclick, type: 'button', ...attrs }, label);
+}
+
+let toastTimer;
+function toast(msg, err = false) {
+  const t = $('#toast');
+  t.textContent = msg;
+  t.classList.toggle('err', err);
+  t.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.remove('show'), err ? 5000 : 2600);
+}
+
+function errMsg(e) {
+  return typeof e === 'string' ? e : e?.message || JSON.stringify(e);
+}
+
+function fmtTime(s) {
+  if (!isFinite(s) || s < 0) s = 0;
+  s = Math.floor(s);
+  const hh = Math.floor(s / 3600), mm = Math.floor((s % 3600) / 60), ss = s % 60;
+  return (hh ? hh + ':' + String(mm).padStart(2, '0') : mm) + ':' + String(ss).padStart(2, '0');
+}
+
+function img(src, alt) {
+  const wrap = document.createDocumentFragment();
+  if (!src) {
+    wrap.append(h('div', { class: 'ph' }, alt || ''));
+    return wrap;
+  }
+  const i = h('img', { src, alt: alt || '', loading: 'lazy', referrerpolicy: 'no-referrer', decoding: 'async' });
+  i.addEventListener('error', () => i.replaceWith(h('div', { class: 'ph' }, alt || '')));
+  wrap.append(i);
+  return wrap;
+}
+
+// ============================================================ navegación espacial
+
+const isTypingTarget = (el) => el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA');
+
+function scopeRoot() {
+  const modal = $('#modal-root .modal-back:last-child');
+  if (modal) return modal;
+  const player = $('#player');
+  if (!player.hidden) {
+    const next = $('#p-next-card');
+    if (!next.hidden) return next;
+    return player;
+  }
+  return document.body;
+}
+
+function visible(el) {
+  if (el.disabled || el.closest('[hidden]')) return false;
+  const r = el.getBoundingClientRect();
+  return r.width > 0 && r.height > 0;
+}
+
+function candidates(root) {
+  return $$('.focusable', root).filter(visible);
+}
+
+function focusEl(el, opts = {}) {
+  if (!el) return;
+  el.focus({ preventScroll: true });
+  revealFocused(el, opts.instant);
+}
+
+function revealFocused(el, instant) {
+  const behavior = instant ? 'auto' : 'smooth';
+  const track = el.closest('.row-track');
+  if (track) {
+    const tr = track.getBoundingClientRect(), er = el.getBoundingClientRect();
+    const pad = parseFloat(getComputedStyle(track).paddingLeft) || 0;
+    if (er.left < tr.left + pad) track.scrollBy({ left: er.left - tr.left - pad, behavior });
+    else if (er.right > tr.right - pad) track.scrollBy({ left: er.right - tr.right + pad, behavior });
+  }
+  if (el.closest('#topbar') || el.closest('#player') || el.closest('.modal')) {
+    if (el.closest('.modal')) el.scrollIntoView({ block: 'nearest', behavior });
+    return;
+  }
+  const r = el.getBoundingClientRect();
+  const top = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--topbar-h')) || 70;
+  const vh = window.innerHeight;
+  const row = el.closest('.row') || el;
+  const rr = row.getBoundingClientRect();
+  if (rr.top < top + 10 || rr.bottom > vh - 10) {
+    // Centra la fila (o el elemento) en pantalla.
+    const target = (rr.height < vh * 0.8 ? rr : r);
+    const delta = target.top + target.height / 2 - (top + (vh - top) / 2);
+    window.scrollBy({ top: delta, behavior });
+  }
+}
+
+function moveFocus(dir) {
+  const root = scopeRoot();
+  const list = candidates(root);
+  const cur = document.activeElement;
+  if (!cur || !root.contains(cur) || !cur.classList.contains('focusable') || !visible(cur)) {
+    focusEl($('[data-autofocus]', root) && visible($('[data-autofocus]', root)) ? $('[data-autofocus]', root) : list[0]);
+    return true;
+  }
+  const r = cur.getBoundingClientRect();
+  const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+  let best = null, bestScore = Infinity;
+  // La barra superior sólo se alcanza al subir cuando no queda nada encima.
+  const inTop = !!cur.closest('#topbar');
+  const pool = (dir === 'up' && !inTop) ? list.filter((c) => !c.closest('#topbar')) : list;
+  for (const c of pool) {
+    if (c === cur) continue;
+    const q = c.getBoundingClientRect();
+    const qx = q.left + q.width / 2, qy = q.top + q.height / 2;
+    let primary, secondary;
+    if (dir === 'right') {
+      if (qx <= cx + 1 || q.left < r.left + 2) continue;
+      if (!overlap(r.top, r.bottom, q.top, q.bottom)) continue;
+      primary = Math.max(0, q.left - r.right);
+      secondary = Math.abs(qy - cy);
+    } else if (dir === 'left') {
+      if (qx >= cx - 1 || q.right > r.right - 2) continue;
+      if (!overlap(r.top, r.bottom, q.top, q.bottom)) continue;
+      primary = Math.max(0, r.left - q.right);
+      secondary = Math.abs(qy - cy);
+    } else if (dir === 'down') {
+      if (qy <= cy + 1 || q.top < r.top + 2) continue;
+      primary = Math.max(0, q.top - r.bottom);
+      secondary = overlap(r.left, r.right, q.left, q.right) ? 0 : Math.abs(qx - cx);
+      // Penaliza elementos fuera de la vista horizontal (cartas desplazadas de otra fila).
+      if (q.right < 0 || q.left > window.innerWidth) secondary += 5000;
+    } else {
+      if (qy >= cy - 1 || q.bottom > r.bottom - 2) continue;
+      primary = Math.max(0, r.top - q.bottom);
+      secondary = overlap(r.left, r.right, q.left, q.right) ? 0 : Math.abs(qx - cx);
+      if (q.right < 0 || q.left > window.innerWidth) secondary += 5000;
+    }
+    const score = (dir === 'left' || dir === 'right') ? primary + secondary * 2 : primary * 1.2 + secondary;
+    if (score < bestScore) { bestScore = score; best = c; }
+  }
+  if (!best) return false;
+  // Al entrar en otra fila, vuelve a la última carta enfocada en ella.
+  if (dir === 'up' || dir === 'down') {
+    const track = best.closest('.row-track');
+    if (track && track !== cur.closest('.row-track') && track.dataset.last) {
+      const mem = $(`[data-key="${CSS.escape(track.dataset.last)}"]`, track);
+      if (mem && visible(mem)) {
+        const mr = mem.getBoundingClientRect();
+        if (mr.right > 0 && mr.left < window.innerWidth) best = mem;
+      }
+    }
+  }
+  focusEl(best);
+  return true;
+}
+
+function overlap(a1, a2, b1, b2) {
+  return Math.min(a2, b2) - Math.max(a1, b1) > 4;
+}
+
+document.addEventListener('focusin', (e) => {
+  const el = e.target;
+  const track = el.closest?.('.row-track');
+  if (track && el.dataset.key) track.dataset.last = el.dataset.key;
+  if (el.dataset?.key && !el.closest('.modal') && !el.closest('#player')) {
+    state.focusMemory[location.hash || '#/'] = el.dataset.key;
+  }
+});
+
+// Mando/teclado vs. puntero: el foco sólo se dibuja si se usa mando o teclado.
+window.addEventListener('pointerdown', () => document.body.classList.remove('kbd'), true);
+
+const KEY_DIRS = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right' };
+
+window.addEventListener('keydown', (e) => {
+  document.body.classList.add('kbd');
+  const key = e.key;
+  const t = document.activeElement;
+
+  if (player.active && player.handleKey(e)) {
+    e.preventDefault();
+    return;
+  }
+
+  if (key === 'Escape' || key === 'GoBack' || key === 'BrowserBack' || (key === 'Backspace' && !isTypingTarget(t))) {
+    e.preventDefault();
+    goBack();
+    return;
+  }
+
+  const dir = KEY_DIRS[key];
+  if (dir) {
+    if (isTypingTarget(t) && (dir === 'left' || dir === 'right')) {
+      const atStart = t.selectionStart === 0 && t.selectionEnd === 0;
+      const atEnd = t.selectionStart === t.value.length;
+      if ((dir === 'left' && !atStart) || (dir === 'right' && !atEnd)) return;
+    }
+    if (moveFocus(dir)) e.preventDefault();
+    else if (dir === 'up' && !t?.closest('#topbar') && !$('.modal-back') && $('#player').hidden) {
+      // Arriba del todo: sube a la barra de navegación.
+      e.preventDefault();
+      focusEl($('.nav-item.active') || $('.nav-item'));
+    }
+    return;
+  }
+
+  if (key === 'Enter' || e.keyCode === 23) {
+    if (isTypingTarget(t)) return; // el input decide (buscar, etc.)
+    if (t && t.classList.contains('focusable') && t !== document.body) {
+      e.preventDefault();
+      t.click();
+    }
+  }
+});
+
+// ============================================================ modales
+
+function openModal(content, { onClose } = {}) {
+  const back = h('div', { class: 'modal-back', onclick: (e) => { if (e.target === back) closeModal(); } });
+  const box = h('div', { class: 'modal', role: 'dialog', 'aria-modal': 'true' }, content);
+  back.append(box);
+  back._onClose = onClose;
+  back._prevFocus = document.activeElement;
+  $('#modal-root').append(back);
+  history.pushState({ modal: true }, '');
+  requestAnimationFrame(() => {
+    const first = $('[data-autofocus]', box) || candidates(box)[0];
+    if (first) focusEl(first, { instant: true });
+  });
+  return back;
+}
+
+function closeModal(fromPop = false) {
+  const back = $('#modal-root .modal-back:last-child');
+  if (!back) return false;
+  back.remove();
+  back._onClose?.();
+  if (back._prevFocus && document.contains(back._prevFocus)) back._prevFocus.focus({ preventScroll: true });
+  if (!fromPop) history.back();
+  return true;
+}
+
+window.addEventListener('popstate', () => {
+  if ($('#modal-root .modal-back')) {
+    closeModal(true);
+  }
+});
+
+function pick(title, options, current) {
+  return new Promise((resolve) => {
+    let done = false;
+    const grid = h('div', { class: 'options' },
+      options.map(([v, label]) => btn(label, () => { done = true; resolve(v); closeModal(); }, v === current ? 'sel' : '', v === current ? { 'data-autofocus': true } : {})));
+    openModal([h('h2', {}, title), grid], { onClose: () => { if (!done) resolve(null); } });
+  });
+}
+
+function confirmBox(text, okLabel = 'Aceptar') {
+  return new Promise((resolve) => {
+    let done = false;
+    openModal([
+      h('h2', {}, text),
+      h('div', { class: 'row-btns' },
+        btn(okLabel, () => { done = true; resolve(true); closeModal(); }, 'primary', { 'data-autofocus': true }),
+        btn('Cancelar', () => closeModal())),
+    ], { onClose: () => { if (!done) resolve(false); } });
+  });
+}
+
+function goBack() {
+  if (closeModal()) return;
+  if (!$('#player').hidden) { history.back(); return; }
+  if ((location.hash || '#/') === '#/') return;
+  history.back();
+}
+
+// ============================================================ router
+
+const routes = [
+  [/^#?\/?$/, renderHome],
+  [/^#\/explorar$/, renderExplore],
+  [/^#\/buscar(?:\?q=(.*))?$/, (m, t) => renderSearch(m[1] ? decodeURIComponent(m[1]) : '', t)],
+  [/^#\/lista$/, renderMyList],
+  [/^#\/ajustes$/, renderSettings],
+  [/^#\/anime\/([^/?]+)$/, (m, t) => renderAnime(decodeURIComponent(m[1]), t)],
+  [/^#\/ver\/([^/]+)\/(\d+)(?:\?t=([\d.]+))?$/, (m) => player.open(decodeURIComponent(m[1]), +m[2], +(m[3] || 0))],
+];
+
+let renderToken = 0;
+async function router() {
+  const hash = location.hash || '#/';
+  if (!hash.startsWith('#/ver/') && player.active) player.close();
+  for (const [re, fn] of routes) {
+    const m = hash.match(re);
+    if (m) {
+      if (!hash.startsWith('#/ver/')) {
+        $$('.nav-item').forEach((a) => a.classList.toggle('active', a.dataset.route === hash.split('?')[0] || (a.dataset.route === '#/' && hash === '#/')));
+        if (hash.startsWith('#/anime/')) $$('.nav-item').forEach((a) => a.classList.remove('active'));
+      }
+      const token = ++renderToken;
+      try {
+        await fn(m, token);
+      } catch (e) {
+        console.error(e);
+        if (token === renderToken) setView(h('div', { class: 'page' }, h('div', { class: 'notice' }, 'Error: ' + errMsg(e)), btn('Reintentar', () => router(), 'primary focusable', { 'data-autofocus': true })));
+      }
+      return;
+    }
+  }
+  location.hash = '#/';
+}
+
+function setView(...nodes) {
+  const v = $('#view');
+  v.replaceChildren(...nodes);
+}
+
+function restoreFocus(defaultEl) {
+  const key = state.focusMemory[location.hash || '#/'];
+  const el = key && $(`#view [data-key="${CSS.escape(key)}"]`);
+  const target = el || defaultEl || $('#view [data-autofocus]') || candidates($('#view'))[0];
+  if (target) {
+    // Si se usa ratón/táctil no se roba el scroll.
+    if (document.body.classList.contains('kbd') || isTV()) focusEl(target, { instant: true });
+  }
+}
+
+function isTV() {
+  return state.info?.platform === 'android';
+}
+
+window.addEventListener('scroll', () => $('#topbar').classList.toggle('solid', window.scrollY > 30), { passive: true });
+window.addEventListener('hashchange', router);
+
+// ============================================================ tarjetas y filas
+
+function cardEl(c, { rowId = 'g', wide = false, onclick, tag, progress } = {}) {
+  const key = `${rowId}:${c.slug}:${c.episode ?? ''}`;
+  const poster = h('div', { class: 'poster' }, img(c.image, c.title));
+  if (tag) poster.append(h('span', { class: 'tag' }, tag));
+  if (progress != null && progress > 0) poster.append(h('div', { class: 'pbar' }, h('i', { style: { width: Math.min(100, progress) + '%' } })));
+  return h('a', {
+    class: `card focusable${wide ? ' wide' : ''}`,
+    href: onclick ? 'javascript:void 0' : `#/anime/${encodeURIComponent(c.slug)}`,
+    tabindex: 0,
+    dataset: { key },
+    title: c.title,
+    onclick: onclick ? (e) => { e.preventDefault(); onclick(); } : null,
+  }, poster, h('div', { class: 'ctitle' }, c.title));
+}
+
+function rowEl(id, title, cards) {
+  if (!cards.length) return null;
+  const track = h('div', { class: 'row-track', id: `row-${id}` }, cards);
+  const scroll = (d) => track.scrollBy({ left: d * track.clientWidth * 0.8, behavior: 'smooth' });
+  return h('section', { class: 'row' },
+    h('h2', {}, title),
+    h('div', { class: 'row-wrap' },
+      h('button', { class: 'row-arrow left', 'aria-label': 'Anterior', onclick: () => scroll(-1), tabindex: -1 }, '‹'),
+      track,
+      h('button', { class: 'row-arrow right', 'aria-label': 'Siguiente', onclick: () => scroll(1), tabindex: -1 }, '›')));
+}
+
+function skeletonRow(n = 8) {
+  return h('section', { class: 'row skeleton' }, h('h2', {}, '\u00a0'),
+    h('div', { class: 'row-track' }, Array.from({ length: n }, () => h('div', { class: 'card' }, h('div', { class: 'poster' })))));
+}
+
+function play(slug, ep, t = 0) {
+  location.hash = `#/ver/${encodeURIComponent(slug)}/${ep}${t > 5 ? `?t=${Math.floor(t)}` : ''}`;
+}
+
+// ============================================================ Inicio
+
+async function renderHome(_m, token) {
+  const fresh = Date.now() - state.homeAt < 5 * 60 * 1000 && state.homeCache;
+  if (!fresh) setView(h('div', { class: 'hero' }), skeletonRow(), skeletonRow());
+  let data = fresh ? state.homeCache : null;
+  if (!data) {
+    data = await invoke('home');
+    state.homeCache = data;
+    state.homeAt = Date.now();
+  } else {
+    // Seguir viendo y Mi lista siempre al día.
+    const live = await invoke('home_local').catch(() => null);
+    if (live) Object.assign(data, live);
+  }
+  if (token !== renderToken) return;
+
+  const heroSrc = data.latest[0] || data.featured[0] || data.airing[0] || data.popular[0];
+  const parts = [];
+  if (heroSrc) {
+    const heroBtns = h('div', { class: 'row-btns' });
+    if (heroSrc.episode) {
+      heroBtns.append(btn(`▶ Ver episodio ${heroSrc.episode}`, () => play(heroSrc.slug, heroSrc.episode), 'primary', { 'data-autofocus': true, dataset: { key: 'hero:play' } }));
+    }
+    heroBtns.append(btn('ⓘ Más información', () => (location.hash = `#/anime/${encodeURIComponent(heroSrc.slug)}`), heroSrc.episode ? '' : 'primary', { dataset: { key: 'hero:info' }, ...(heroSrc.episode ? {} : { 'data-autofocus': true }) }));
+    parts.push(h('section', { class: 'hero' },
+      h('div', { class: 'hero-bg', style: { backgroundImage: heroSrc.image ? `url("${heroSrc.image}")` : '' } }),
+      h('div', { class: 'hero-inner' },
+        heroSrc.episode ? h('span', { class: 'badge' }, 'NUEVO EPISODIO') : null,
+        h('h1', {}, heroSrc.title),
+        heroSrc.synopsis ? h('p', {}, heroSrc.synopsis) : null,
+        heroBtns)));
+  }
+  if (data.errors?.length && !data.latest.length && !data.airing.length) {
+    parts.push(h('div', { class: 'notice' }, 'No se pudo cargar jkanime: ', data.errors.join(' · ')));
+  }
+  parts.push(
+    rowEl('continue', 'Seguir viendo', data.continue_watching.map((c) =>
+      cardEl(c.card, { rowId: 'continue', wide: false, tag: `EP ${c.episode}`, progress: c.percent, onclick: () => play(c.card.slug, c.episode, c.position) }))),
+    rowEl('latest', 'Últimos episodios', data.latest.map((c) =>
+      cardEl(c, { rowId: 'latest', tag: `EP ${c.episode}`, onclick: () => play(c.slug, c.episode) }))),
+    rowEl('mylist', 'Mi lista', data.my_list.map((c) => cardEl(c, { rowId: 'mylist' }))),
+    rowEl('airing', 'En emisión', data.airing.map((c) => cardEl(c, { rowId: 'airing' }))),
+    rowEl('featured', 'Destacados', data.featured.map((c) => cardEl(c, { rowId: 'featured' }))),
+    rowEl('popular', 'Populares', data.popular.map((c) => cardEl(c, { rowId: 'popular' }))),
+    rowEl('upcoming', 'Próximos estrenos', data.upcoming.map((c) => cardEl(c, { rowId: 'upcoming', tag: 'PRONTO' }))),
+  );
+  const traktHolder = h('div');
+  parts.push(traktHolder);
+  setView(...parts.filter(Boolean));
+  restoreFocus();
+  loadTraktRows(traktHolder, token);
+}
+
+async function loadTraktRows(holder, token) {
+  try {
+    const st = await invoke('trakt_status');
+    if (!st.configured) return;
+    const rows = [];
+    if (st.connected) {
+      const cal = await invoke('trakt_calendar').catch(() => []);
+      if (cal.length) {
+        rows.push(rowEl('trakt-cal', 'Tu calendario en Trakt (próximos 14 días)', cal.slice(0, 30).map((c) => {
+          const d = new Date(c.first_aired);
+          const card = { slug: `trakt-${c.show_trakt_id}-${c.season}-${c.number}`, title: `${c.show_title} · T${c.season} E${c.number}`, image: null };
+          const el = cardEl(card, { rowId: 'trakt-cal', tag: d.toLocaleDateString('es-ES', { weekday: 'short', day: 'numeric', month: 'short' }), onclick: () => (location.hash = `#/buscar?q=${encodeURIComponent(c.show_title)}`) });
+          $('.ph', el) && ($('.ph', el).textContent = `${c.show_title}\nT${c.season} · E${c.number}`);
+          return el;
+        })));
+      }
+    }
+    const trend = await invoke('trakt_trending').catch(() => []);
+    if (trend.length) {
+      rows.push(rowEl('trakt-trend', 'Tendencias de anime en Trakt', trend.map((t) =>
+        cardEl({ slug: `trend-${t.trakt_id}`, title: t.title + (t.year ? ` (${t.year})` : ''), image: null }, { rowId: 'trakt-trend', onclick: () => (location.hash = `#/buscar?q=${encodeURIComponent(t.title)}`) }))));
+    }
+    if (token === renderToken) holder.replaceChildren(...rows.filter(Boolean));
+  } catch (e) {
+    console.warn('trakt rows', e);
+  }
+}
+
+// ============================================================ Explorar
+
+const FILTER_LABELS = { tipo: 'Tipo', estado: 'Estado', genero: 'Género', temporada: 'Temporada', fecha: 'Año', demografia: 'Demografía', categoria: 'Categoría', filtro: 'Ordenar', orden: 'Orden' };
+
+async function renderExplore(_m, token) {
+  if (!state.filters) state.filters = await invoke('filters');
+  const f = state.filters;
+  const year = new Date().getFullYear();
+  f.fecha = f.fecha || [['', 'Todos'], ...Array.from({ length: year - 1980 }, (_, i) => [String(year - i), String(year - i)])];
+  const ex = state.explore;
+  const grid = h('div', { class: 'grid' });
+  const more = btn('Cargar más', () => load(ex.page + 1), '', { dataset: { key: 'explore:more' } });
+  const chips = h('div', { class: 'chips' });
+
+  const drawChips = () => {
+    chips.replaceChildren(...Object.keys(FILTER_LABELS).filter((k) => f[k]).map((k) => {
+      const cur = ex.filters[k] || '';
+      const label = (f[k].find(([v]) => v === cur) || f[k][0])[1];
+      return h('button', {
+        class: `chip focusable${cur ? ' on' : ''}`, type: 'button', dataset: { key: `chip:${k}` },
+        onclick: async () => {
+          const v = await pick(FILTER_LABELS[k], f[k], cur);
+          if (v == null) return;
+          ex.filters[k] = v;
+          drawChips();
+          load(1);
+          focusEl($(`[data-key="chip:${k}"]`));
+        },
+      }, FILTER_LABELS[k] + ': ', h('b', {}, label));
+    }), btn('Limpiar', () => { ex.filters = {}; drawChips(); load(1); }, 'small', { dataset: { key: 'chip:clear' } }));
+  };
+
+  const draw = () => {
+    grid.replaceChildren(...ex.items.map((c) => cardEl(c, { rowId: 'explore' })));
+    if (!ex.items.length) grid.append(h('div', { class: 'empty' }, 'Sin resultados'));
+    more.hidden = !ex.hasNext;
+  };
+
+  async function load(page) {
+    more.disabled = true;
+    try {
+      const r = await invoke('directory', { filters: ex.filters, page });
+      ex.items = page === 1 ? r.items : ex.items.concat(r.items);
+      ex.page = page;
+      ex.hasNext = r.has_next;
+      draw();
+    } catch (e) {
+      toast(errMsg(e), true);
+    } finally {
+      more.disabled = false;
+    }
+  }
+
+  drawChips();
+  setView(h('div', { class: 'page' }, h('h1', {}, 'Explorar'), chips, grid, h('div', { class: 'row-btns' }, more)));
+  if (!ex.items.length) await load(1); else draw();
+  if (token === renderToken) restoreFocus($('.chip'));
+  // Carga automática al llegar al final (táctil/ratón).
+  const io = new IntersectionObserver((ents) => { if (ents[0].isIntersecting && ex.hasNext && !more.disabled) load(ex.page + 1); });
+  io.observe(more);
+}
+
+// ============================================================ Buscar
+
+async function renderSearch(q, token) {
+  const s = state.search;
+  const input = h('input', { class: 'input focusable', type: 'search', placeholder: 'Buscar anime…', value: q || s.query, enterkeyhint: 'search', autocomplete: 'off', dataset: { key: 'search:input' } });
+  const grid = h('div', { class: 'grid' });
+  const more = btn('Cargar más', () => run(s.query, s.page + 1), '', { hidden: true });
+  let timer;
+
+  const draw = () => {
+    grid.replaceChildren(...s.items.map((c) => cardEl(c, { rowId: 'search' })));
+    if (s.query && !s.items.length) grid.append(h('div', { class: 'empty' }, 'Sin resultados'));
+    more.hidden = !s.hasNext;
+  };
+
+  async function run(query, page = 1) {
+    query = query.trim();
+    s.query = query;
+    if (!query) { s.items = []; draw(); return; }
+    try {
+      const r = await invoke('search', { query, page });
+      if (query !== s.query) return;
+      s.items = page === 1 ? r.items : s.items.concat(r.items);
+      s.page = page;
+      s.hasNext = r.has_next;
+      draw();
+    } catch (e) {
+      toast(errMsg(e), true);
+    }
+  }
+
+  input.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(() => run(input.value), 600); });
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.keyCode === 23) {
+      e.preventDefault();
+      clearTimeout(timer);
+      run(input.value).then(() => {
+        // En TV, tras buscar se baja a los resultados.
+        if (document.body.classList.contains('kbd') && s.items.length) focusEl($('.grid .card'));
+      });
+      input.blur();
+    }
+  });
+
+  setView(h('div', { class: 'page' }, h('h1', {}, 'Buscar'),
+    h('div', { class: 'searchbox' }, input, btn('Buscar', () => run(input.value), 'primary', { dataset: { key: 'search:go' } })),
+    grid, h('div', { class: 'row-btns' }, more)));
+  if (q && q !== s.query) await run(q); else draw();
+  if (token !== renderToken) return;
+  if (s.items.length) restoreFocus(); else focusEl(input, { instant: true });
+}
+
+// ============================================================ Mi lista
+
+async function renderMyList() {
+  const data = await invoke('home_local');
+  const grid = h('div', { class: 'grid' }, data.my_list.map((c) => cardEl(c, { rowId: 'list' })));
+  const cont = data.continue_watching;
+  setView(
+    h('div', { class: 'page' }, h('h1', {}, 'Mi lista'), data.my_list.length ? grid : h('div', { class: 'empty' }, 'Todavía no has añadido nada. Usa «+ Mi lista» en la ficha de un anime.')),
+    cont.length ? rowEl('continue2', 'Seguir viendo', cont.map((c) => cardEl(c.card, { rowId: 'continue2', tag: `EP ${c.episode}`, progress: c.percent, onclick: () => play(c.card.slug, c.episode, c.position) }))) : null,
+  );
+  restoreFocus();
+}
+
+// ============================================================ Ficha
+
+async function renderAnime(slug, token) {
+  setView(h('div', { class: 'loading' }, h('div', { class: 'spinner' })));
+  const view = await invoke('anime', { slug });
+  if (token !== renderToken) return;
+  state.animeCache.set(slug, view);
+  const d = view.details;
+  const card = { slug: d.slug, title: d.title, image: d.image, synopsis: d.synopsis, kind: d.kind, status: d.status };
+  let progress = view.progress;
+  let markMode = false;
+  let range = 0;
+  const RANGE = 100;
+
+  const epsBox = h('div', { class: 'episodes' });
+  const rangesBox = h('div', { class: 'ranges' });
+  const playBtn = btn('', () => {}, 'primary', { 'data-autofocus': true, dataset: { key: 'detail:play' } });
+
+  const nextToWatch = () => {
+    const eps = d.episodes.map((e) => e.number);
+    if (!eps.length) return null;
+    if (progress?.last_episode) {
+      const last = progress.episodes[progress.last_episode];
+      if (last && !last.watched) return { ep: progress.last_episode, t: last.position };
+      const nxt = eps.find((n) => n > progress.last_episode);
+      if (nxt) return { ep: nxt, t: 0 };
+    }
+    return { ep: eps[0], t: 0 };
+  };
+
+  const drawPlay = () => {
+    const n = nextToWatch();
+    if (!n) { playBtn.textContent = 'Sin episodios'; playBtn.disabled = true; return; }
+    playBtn.disabled = false;
+    playBtn.textContent = n.t > 5 ? `▶ Continuar episodio ${n.ep} (${fmtTime(n.t)})` : progress?.last_episode ? `▶ Ver episodio ${n.ep}` : `▶ Ver episodio ${n.ep}`;
+    playBtn.onclick = () => play(slug, n.ep, n.t);
+  };
+
+  const drawEps = () => {
+    const eps = d.episodes;
+    const chunks = Math.ceil(eps.length / RANGE);
+    rangesBox.replaceChildren(...(chunks > 1 ? Array.from({ length: chunks }, (_, i) => {
+      const a = eps[i * RANGE].number, b = eps[Math.min(eps.length, (i + 1) * RANGE) - 1].number;
+      return h('button', { class: `chip focusable${i === range ? ' on' : ''}`, type: 'button', dataset: { key: `range:${i}` }, onclick: () => { range = i; drawEps(); focusEl($(`[data-key="range:${i}"]`)); } }, `${a}–${b}`);
+    }) : []));
+    const cur = nextToWatch()?.ep;
+    epsBox.replaceChildren(...eps.slice(range * RANGE, (range + 1) * RANGE).map((e) => {
+      const p = progress?.episodes?.[e.number];
+      const pct = p && p.duration ? (p.position / p.duration) * 100 : 0;
+      return h('button', {
+        class: `ep focusable${p?.watched ? ' watched' : ''}${e.number === cur ? ' current' : ''}`, type: 'button', dataset: { key: `ep:${e.number}` },
+        title: e.title || `Episodio ${e.number}`,
+        onclick: async () => {
+          if (markMode) {
+            await toggleWatched([e.number], !p?.watched);
+            focusEl($(`[data-key="ep:${e.number}"]`));
+          } else {
+            play(slug, e.number, p && !p.watched ? p.position : 0);
+          }
+        },
+      }, String(e.number), e.date ? h('small', {}, String(e.date).slice(0, 10)) : null, pct > 0 && !p?.watched ? h('div', { class: 'pbar' }, h('i', { style: { width: pct + '%' } })) : null);
+    }));
+    if (!eps.length) epsBox.append(h('div', { class: 'empty' }, d.status === 'Por estrenar' ? 'Aún no se ha estrenado.' : 'No hay episodios disponibles.'));
+  };
+
+  async function toggleWatched(numbers, watched) {
+    try {
+      const p = await invoke('set_watched', { card, episodes: numbers, watched });
+      if (p) progress = p;
+    } catch (e) {
+      toast(errMsg(e), true);
+      const v = await invoke('anime', { slug }).catch(() => null);
+      if (v) progress = v.progress;
+    }
+    drawEps();
+    drawPlay();
+  }
+
+  const listBtn = btn(view.in_list ? '✓ En mi lista' : '+ Mi lista', async () => {
+    const on = await invoke('toggle_my_list', { card });
+    listBtn.textContent = on ? '✓ En mi lista' : '+ Mi lista';
+    state.homeAt = 0;
+    toast(on ? 'Añadido a Mi lista' : 'Quitado de Mi lista');
+  }, '', { dataset: { key: 'detail:list' } });
+
+  const traktLine = h('div', { class: 'trakt-line' });
+  const drawTrakt = (link) => {
+    traktLine.textContent = link ? `Trakt: ${link.title}${link.year ? ` (${link.year})` : ''}${link.kind === 'show' ? ` · temporada ${link.season}${link.episode_offset ? ` · desfase ${link.episode_offset > 0 ? '+' : ''}${link.episode_offset}` : ''}` : ' · película'}` : 'Sin vincular con Trakt';
+  };
+  drawTrakt(view.trakt_link);
+  const traktBtn = btn('Trakt', () => openTraktLink(d, view.trakt_link, (l) => { view.trakt_link = l; drawTrakt(l); syncTrakt(); }), '', { dataset: { key: 'detail:trakt' } });
+
+  const markBtn = btn('Marcar vistos', () => {
+    markMode = !markMode;
+    document.body.classList.toggle('mark-mode', markMode);
+    markBtn.textContent = markMode ? '✓ Terminar de marcar' : 'Marcar vistos';
+    markBtn.classList.toggle('accent', markMode);
+    toast(markMode ? 'Pulsa un episodio para marcarlo como visto o no visto' : 'Modo marcar desactivado');
+  }, 'small', { dataset: { key: 'detail:mark' } });
+  const markAllBtn = btn('Todo visto', async () => {
+    if (await confirmBox(`¿Marcar los ${d.episodes.length} episodios como vistos?`, 'Marcar')) toggleWatched(d.episodes.map((e) => e.number), true);
+  }, 'small', { dataset: { key: 'detail:markall' } });
+
+  const syn = h('p', { class: 'synopsis clamp' }, d.synopsis || '');
+  const synBtn = d.synopsis && d.synopsis.length > 280 ? btn('Leer más', () => { syn.classList.toggle('clamp'); synBtn.textContent = syn.classList.contains('clamp') ? 'Leer más' : 'Leer menos'; }, 'small', { dataset: { key: 'detail:syn' } }) : null;
+
+  const meta = h('div', { class: 'meta' },
+    d.kind ? h('span', {}, d.kind) : null,
+    d.status ? h('span', { class: d.status === 'En emisión' ? 'live' : '' }, d.status) : null,
+    d.aired ? h('span', {}, d.aired) : null,
+    d.episodes.length ? h('span', {}, `${d.episodes.length} episodios`) : null,
+    d.studios ? h('span', {}, d.studios) : null);
+
+  drawPlay();
+  drawEps();
+  document.body.classList.remove('mark-mode');
+
+  setView(h('div', { class: 'detail' },
+    h('div', { class: 'detail-bg', style: { backgroundImage: d.banner || d.image ? `url("${d.banner || d.image}")` : '' } }),
+    h('div', { class: 'detail-inner' },
+      h('div', { class: 'detail-poster', style: { backgroundImage: d.image ? `url("${d.image}")` : '' } }),
+      h('div', {},
+        h('h1', {}, d.title), meta,
+        d.genres.length ? h('div', { class: 'genres' }, d.genres.map((g) => h('span', {}, g))) : null,
+        syn,
+        h('div', { class: 'row-btns' }, playBtn, listBtn, traktBtn, synBtn),
+        traktLine),
+      h('div', { class: 'ep-head' }, h('h2', {}, 'Episodios'), h('div', { class: 'row-btns' }, markBtn, markAllBtn)),
+      rangesBox,
+      epsBox)));
+
+  // Si hay progreso, abre el rango del episodio actual.
+  const cur = nextToWatch()?.ep;
+  if (cur && d.episodes.length > RANGE) {
+    const idx = d.episodes.findIndex((e) => e.number === cur);
+    if (idx >= 0) { range = Math.floor(idx / RANGE); drawEps(); }
+  }
+  restoreFocus(playBtn);
+
+  async function syncTrakt() {
+    if (!view.trakt_link) return;
+    try {
+      const p = await invoke('trakt_sync_anime', { card });
+      if (p) { progress = p; drawEps(); drawPlay(); }
+    } catch (e) {
+      console.warn('trakt sync', e);
+    }
+  }
+  syncTrakt();
+}
+
+// ============================================================ Trakt: vincular anime
+
+function openTraktLink(d, current, onSaved) {
+  const input = h('input', { class: 'input small focusable', value: current?.title || d.title, enterkeyhint: 'search' });
+  const results = h('div', { class: 'list' });
+  const doSearch = async () => {
+    results.replaceChildren(h('div', { class: 'muted' }, 'Buscando…'));
+    try {
+      const items = await invoke('trakt_search', { query: input.value });
+      results.replaceChildren(...items.map((it) => btn(`${it.kind === 'movie' ? '🎬' : '📺'} ${it.title}${it.year ? ` (${it.year})` : ''}`, () => step2(it))));
+      if (!items.length) results.append(h('div', { class: 'muted' }, 'Sin resultados en Trakt'));
+      else if (document.body.classList.contains('kbd')) focusEl($('.btn', results));
+    } catch (e) {
+      results.replaceChildren(h('div', { class: 'notice' }, errMsg(e)));
+    }
+  };
+  input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); doSearch(); } });
+
+  const step2 = (it) => {
+    let season = current?.trakt_id === it.trakt_id ? current.season : guessSeason(d.title);
+    let offset = current?.trakt_id === it.trakt_id ? current.episode_offset : 0;
+    const sv = h('span', { class: 'val' }, season), ov = h('span', { class: 'val' }, offset);
+    const stepper = (get, set, el, min) => h('span', { class: 'stepper' },
+      btn('−', () => { set(Math.max(min, get() - 1)); el.textContent = get(); }, 'small'), el,
+      btn('+', () => { set(get() + 1); el.textContent = get(); }, 'small'));
+    const box = $('.modal', $('#modal-root .modal-back:last-child'));
+    box.replaceChildren(
+      h('h2', {}, `${it.title}${it.year ? ` (${it.year})` : ''}`),
+      it.kind === 'show' ? h('div', {},
+        h('div', { class: 'field' }, h('span', { class: 'lbl' }, 'Temporada en Trakt'), stepper(() => season, (v) => (season = v), sv, 0)),
+        h('div', { class: 'field' }, h('span', { class: 'lbl' }, 'Desfase de episodios'), stepper(() => offset, (v) => (offset = v), ov, -2000)),
+        h('p', { class: 'muted' }, 'Episodio en Trakt = episodio de jkanime + desfase. Útil cuando jkanime numera seguido varias temporadas.')) : h('p', { class: 'muted' }, 'Se registrará como película.'),
+      h('div', { class: 'row-btns' },
+        btn('Guardar', async () => {
+          const link = { kind: it.kind, trakt_id: it.trakt_id, trakt_slug: it.slug, title: it.title, year: it.year, season, episode_offset: offset };
+          await invoke('trakt_link', { slug: d.slug, link });
+          closeModal();
+          toast('Vinculado con Trakt');
+          onSaved(link);
+        }, 'primary', { 'data-autofocus': true }),
+        btn('Volver', () => { closeModal(); openTraktLink(d, current, onSaved); })));
+    focusEl($('[data-autofocus]', box));
+  };
+
+  openModal([
+    h('h2', {}, 'Vincular con Trakt'),
+    h('div', { class: 'searchbox' }, input, btn('Buscar', doSearch, 'primary', { 'data-autofocus': true })),
+    results,
+    h('div', { class: 'row-btns' },
+      current ? btn('Desvincular', async () => { await invoke('trakt_link', { slug: d.slug, link: null }); closeModal(); toast('Desvinculado'); onSaved(null); }) : null,
+      btn('Cerrar', () => closeModal())),
+  ]);
+  doSearch();
+}
+
+function guessSeason(title) {
+  const m = title.match(/(?:season|temporada)\s*(\d+)|(\d+)(?:nd|rd|th|st)\s*season|\s(\d+)$/i);
+  return m ? +(m[1] || m[2] || m[3]) : 1;
+}
+
+// ============================================================ Ajustes
+
+async function renderSettings(_m, token) {
+  const [s, info, yt, tk] = await Promise.all([invoke('get_settings'), invoke('app_info'), invoke('ytdlp_status'), invoke('trakt_status')]);
+  if (token !== renderToken) return;
+  state.settings = s;
+  const save = async (msg = 'Guardado') => {
+    try { await invoke('save_settings', { settings: s }); toast(msg); } catch (e) { toast(errMsg(e), true); }
+  };
+  const toggle = (obj, key, label, hint) => {
+    const b = btn(obj[key] ? 'Sí' : 'No', () => { obj[key] = !obj[key]; b.textContent = obj[key] ? 'Sí' : 'No'; b.classList.toggle('on', obj[key]); save(); }, `toggle${obj[key] ? ' on' : ''}`, { dataset: { key: `set:${key}` } });
+    return field(label, b, hint);
+  };
+  const text = (obj, key, label, hint, type = 'text') => {
+    const i = h('input', { class: 'input small focusable', type, value: obj[key] ?? '', autocomplete: 'off', spellcheck: 'false', dataset: { key: `set:${key}` } });
+    i.addEventListener('change', () => { obj[key] = i.value.trim() || (key === 'ytdlp_path' ? null : ''); save(); });
+    i.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); i.blur(); } });
+    return field(label, i, hint);
+  };
+  const choice = (obj, key, label, options, hint) => {
+    const cur = () => (options.find(([v]) => v === obj[key]) || options[0])[1];
+    const b = btn(cur(), async () => { const v = await pick(label, options, obj[key]); if (v != null) { obj[key] = v; b.textContent = cur(); save(); } }, '', { dataset: { key: `set:${key}` } });
+    return field(label, b, hint);
+  };
+  const field = (label, control, hint) => h('div', { class: 'field' }, h('span', { class: 'lbl' }, label), control, hint ? h('div', { class: 'hint' }, hint) : null);
+
+  // --- Trakt
+  const traktBox = h('div');
+  const drawTrakt = (st) => {
+    traktBox.replaceChildren(
+      field('Estado', h('span', {}, st.connected ? `Vinculado${st.username ? ` como ${st.username}` : ''}` : st.configured ? 'Sin vincular' : 'Falta configurar la app de Trakt')),
+      h('div', { class: 'row-btns', style: { margin: '10px 0' } },
+        st.connected
+          ? btn('Desvincular cuenta', async () => { if (await confirmBox('¿Desvincular la cuenta de Trakt?', 'Desvincular')) { await invoke('trakt_logout'); drawTrakt(await invoke('trakt_status')); } }, '', { dataset: { key: 'trakt:logout' } })
+          : btn('Vincular con Trakt (código QR)', () => traktConnect(async () => drawTrakt(await invoke('trakt_status'))), 'accent', { dataset: { key: 'trakt:connect' } })),
+    );
+  };
+  drawTrakt(tk);
+
+  // --- yt-dlp
+  const ytBox = h('div');
+  const drawYt = (y) => {
+    ytBox.replaceChildren(
+      field('Estado', h('span', {}, !y.supported ? 'No disponible en Android: usa el resolutor remoto o los extractores nativos' : y.path ? `Instalado ${y.version || ''}` : 'No instalado')),
+      y.supported ? h('div', { class: 'row-btns', style: { margin: '10px 0' } },
+        btn(y.path ? 'Reinstalar' : 'Instalar yt-dlp', async (e) => { e.target.disabled = true; try { toast('Descargando yt-dlp…'); const v = await invoke('ytdlp_install'); toast(`yt-dlp ${v} instalado`); drawYt(await invoke('ytdlp_status')); } catch (er) { toast(errMsg(er), true); } e.target.disabled = false; }, '', { dataset: { key: 'yt:install' } }),
+        y.path ? btn('Actualizar ahora', async (e) => { e.target.disabled = true; try { toast('Actualizando…'); const out = await invoke('ytdlp_update'); toast(out.split('\n').pop()); drawYt(await invoke('ytdlp_status')); } catch (er) { toast(errMsg(er), true); } e.target.disabled = false; }, '', { dataset: { key: 'yt:update' } }) : null) : null,
+    );
+  };
+  drawYt(yt);
+
+  const scraperInfo = h('span', {}, `versión ${info.scraper_version} (${info.scraper_source})`);
+
+  setView(h('div', { class: 'page settings' },
+    h('h1', {}, 'Ajustes'),
+    h('section', { class: 'section' }, h('h2', {}, 'Reproducción'),
+      choice(s, 'preferred_lang', 'Idioma preferido', [['JAP', 'Japonés subtitulado'], ['LAT', 'Español latino']]),
+      choice(s, 'resolve_mode', 'Cómo obtener el vídeo', [['auto', 'Automático (recomendado)'], ['ytdlp', 'Sólo yt-dlp'], ['native', 'Sólo extractores internos'], ['remote', 'Sólo resolutor remoto'], ['embed', 'Reproductor web del servidor']],
+        'Automático: extractores internos para los reproductores de jkanime y yt-dlp para el resto.'),
+      toggle(s, 'autoplay_next', 'Reproducir el siguiente episodio automáticamente'),
+      choice(s, 'watched_threshold', 'Marcar como visto al llegar al', [[70, '70 %'], [80, '80 %'], [85, '85 %'], [90, '90 %'], [95, '95 %']]),
+      text(s, 'remote_resolver_url', 'Resolutor remoto (URL)', 'Ej.: http://192.168.1.20:7878 — el programa ani-resolver en tu PC ejecuta yt-dlp para la TV.', 'url'),
+      text(s, 'remote_resolver_token', 'Token del resolutor', 'Opcional, si arrancaste ani-resolver con --token.', 'password')),
+    h('section', { class: 'section' }, h('h2', {}, 'Trakt.tv'),
+      h('p', { class: 'muted' }, 'Crea una app en trakt.tv/oauth/applications (Redirect URI: urn:ietf:wg:oauth:2.0:oob) y copia aquí su Client ID y Client Secret. Sólo hace falta una vez.'),
+      text(s.trakt, 'client_id', 'Client ID', null, 'text'),
+      text(s.trakt, 'client_secret', 'Client Secret', null, 'password'),
+      toggle(s.trakt, 'scrobble', 'Scrobble (enviar lo que estás viendo)'),
+      toggle(s.trakt, 'sync_watched', 'Traer episodios vistos desde Trakt'),
+      traktBox),
+    h('section', { class: 'section' }, h('h2', {}, 'yt-dlp'),
+      ytBox,
+      toggle(s, 'ytdlp_auto_update', 'Instalar y actualizar automáticamente', 'Se comprueba una vez al día al abrir la app.'),
+      info.ytdlp_supported ? text(s, 'ytdlp_path', 'Ruta personalizada', 'Déjalo vacío para usar el que instala la app.') : null),
+    h('section', { class: 'section' }, h('h2', {}, 'Scraper de jkanime'),
+      field('Definición', scraperInfo),
+      toggle(s, 'scraper_auto_update', 'Buscar actualizaciones del scraper', 'Si jkanime cambia, basta con actualizar scraper/jkanime.json en el repositorio.'),
+      text(s, 'scraper_update_url', 'URL de actualización', null, 'url'),
+      h('div', { class: 'row-btns', style: { margin: '10px 0' } },
+        btn('Buscar actualización', async () => { try { toast(await invoke('scraper_update')); const i = await invoke('app_info'); scraperInfo.textContent = `versión ${i.scraper_version} (${i.scraper_source})`; state.homeAt = 0; } catch (e) { toast(errMsg(e), true); } }, '', { dataset: { key: 'scr:update' } }),
+        btn('Restaurar el de fábrica', async () => { await invoke('scraper_reset'); const i = await invoke('app_info'); scraperInfo.textContent = `versión ${i.scraper_version} (${i.scraper_source})`; toast('Restaurado'); }, '', { dataset: { key: 'scr:reset' } }))),
+    h('section', { class: 'section' }, h('h2', {}, 'Acerca de'),
+      h('p', { class: 'muted' }, `Ani ${info.version} · ${info.platform} · fuente: ${info.base_url}`))));
+  restoreFocus();
+}
+
+// ============================================================ Trakt: vincular cuenta (QR)
+
+async function traktConnect(onDone) {
+  let dc;
+  try {
+    dc = await invoke('trakt_device_start');
+  } catch (e) {
+    toast(errMsg(e), true);
+    return;
+  }
+  let stopped = false;
+  const status = h('p', { class: 'muted' }, 'Esperando a que apruebes en el móvil…');
+  const qr = h('div', { html: dc.qr_svg });
+  openModal([
+    h('h2', {}, 'Vincular con Trakt'),
+    h('div', { class: 'qr-wrap' }, qr, h('div', {},
+      h('p', {}, '1. Escanea el código QR con el móvil.'),
+      h('p', {}, '2. Inicia sesión en Trakt y pulsa «Yes».'),
+      h('p', { class: 'muted' }, `O entra en ${dc.verification_url} y escribe:`),
+      h('div', { class: 'code' }, dc.user_code),
+      status)),
+    h('div', { class: 'row-btns', style: { marginTop: '16px' } }, btn('Cancelar', () => closeModal(), '', { 'data-autofocus': true })),
+  ], { onClose: () => { stopped = true; } });
+
+  let interval = (dc.interval || 5) * 1000;
+  const deadline = Date.now() + dc.expires_in * 1000;
+  const tick = async () => {
+    if (stopped) return;
+    if (Date.now() > deadline) { status.textContent = 'El código ha caducado. Cierra y vuelve a intentarlo.'; return; }
+    try {
+      const r = await invoke('trakt_device_poll');
+      if (r.status === 'done') {
+        stopped = true;
+        closeModal();
+        toast(`¡Trakt vinculado${r.username ? ` como ${r.username}` : ''}!`);
+        onDone?.();
+        return;
+      }
+      if (r.status === 'slow_down') interval += 1000;
+      if (r.status === 'denied') { status.textContent = 'Has rechazado el acceso.'; return; }
+      if (r.status === 'expired') { status.textContent = 'El código ha caducado.'; return; }
+    } catch (e) {
+      status.textContent = errMsg(e);
+    }
+    setTimeout(tick, interval);
+  };
+  setTimeout(tick, interval);
+}
+
+// ============================================================ Reproductor
+
+const player = {
+  active: false,
+  slug: null,
+  ep: 0,
+  card: null,
+  servers: [],
+  serverIdx: 0,
+  hls: null,
+  info: null,
+  idleTimer: null,
+  saveTimer: null,
+  startAt: 0,
+  scrobbled: false,
+  nextTimer: null,
+  session: 0,
+
+  el: () => $('#player'),
+  video: () => $('#video'),
+
+  async open(slug, ep, t) {
+    const session = ++this.session;
+    if (this.active && this.slug === slug && this.ep === ep) return;
+    if (this.active) await this.stop(false);
+    this.active = true;
+    this.slug = slug;
+    this.ep = ep;
+    this.startAt = t || 0;
+    this.scrobbled = false;
+    const p = this.el();
+    p.hidden = false;
+    p.classList.remove('embed-mode', 'idle');
+    $('#topbar').hidden = true;
+    $('#view').hidden = true;
+    $('#p-next-card').hidden = true;
+    $('#p-full').hidden = state.info?.platform === 'android';
+
+    const cached = state.animeCache.get(slug)?.details;
+    this.card = cached ? { slug, title: cached.title, image: cached.image, kind: cached.kind, status: cached.status } : { slug, title: slug.replace(/-/g, ' ') };
+    $('#p-title').textContent = this.card.title;
+    $('#p-sub').textContent = `Episodio ${ep}`;
+    this.status('Buscando servidores…');
+    this.showUI();
+    focusEl($('#p-play'), { instant: true });
+
+    try {
+      this.info = await invoke('episode', { slug, episode: ep });
+      if (session !== this.session) return;
+      if (!cached && this.info.title) {
+        this.card.title = this.info.title.replace(/\s*[-–]?\s*episodio\s*\d+.*$/i, '').trim() || this.card.title;
+        $('#p-title').textContent = this.card.title;
+      }
+      this.servers = this.info.servers;
+      $('#p-next').disabled = !this.info.has_next;
+      $('#p-prev').disabled = !this.info.has_prev;
+      await this.tryServers(0, session);
+    } catch (e) {
+      if (session === this.session) this.status('No se pudo cargar el episodio: ' + errMsg(e), true);
+    }
+  },
+
+  async tryServers(from, session, single = false) {
+    const embeds = [];
+    for (let i = from; i < this.servers.length; i++) {
+      if (session !== this.session) return;
+      const s = this.servers[i];
+      this.status(`Probando ${s.name}${s.lang ? ` (${s.lang})` : ''}…`);
+      try {
+        const r = await invoke('resolve', { url: s.url, slug: this.slug, episode: this.ep });
+        if (session !== this.session) return;
+        if (r.kind === 'embed') {
+          embeds.push([i, r]);
+          if (single) break;
+          continue;
+        }
+        const ok = await this.load(r, session);
+        if (ok) { this.serverIdx = i; return; }
+      } catch (e) {
+        console.warn('servidor', s.name, e);
+      }
+      if (single) break;
+    }
+    if (session !== this.session) return;
+    if (embeds.length) {
+      const [i, r] = embeds[0];
+      this.serverIdx = i;
+      this.loadEmbed(r);
+      return;
+    }
+    this.status('Ningún servidor ha funcionado. Prueba otro en «Servidores».', true);
+  },
+
+  load(r, session) {
+    return new Promise((resolve) => {
+      const v = this.video();
+      this.destroyMedia();
+      $('#embed').hidden = true;
+      this.el().classList.remove('embed-mode');
+      v.hidden = false;
+      let settled = false;
+      const done = (ok) => { if (settled) return; settled = true; clearTimeout(to); v.removeEventListener('loadedmetadata', onMeta); v.removeEventListener('error', onErr); resolve(ok); };
+      const onMeta = () => {
+        if (session !== this.session) return done(false);
+        if (this.startAt > 5 && v.duration && this.startAt < v.duration - 10) v.currentTime = this.startAt;
+        this.startAt = 0;
+        v.play().catch(() => {});
+        this.status(null);
+        done(true);
+      };
+      const onErr = () => done(false);
+      const to = setTimeout(() => done(false), 25000);
+      v.addEventListener('loadedmetadata', onMeta);
+      v.addEventListener('error', onErr);
+      if (r.kind === 'hls' && window.Hls && Hls.isSupported()) {
+        const hls = new Hls({ maxBufferLength: 60, enableWorker: true });
+        this.hls = hls;
+        hls.on(Hls.Events.ERROR, (_e, data) => { if (data.fatal) { if (!v.duration) done(false); else this.status('Error de reproducción, cambia de servidor', true); } });
+        hls.loadSource(r.url);
+        hls.attachMedia(v);
+      } else {
+        v.src = r.url;
+        v.load();
+      }
+    });
+  },
+
+  loadEmbed(r) {
+    this.destroyMedia();
+    this.video().hidden = true;
+    const f = $('#embed');
+    f.hidden = false;
+    f.src = r.url;
+    this.el().classList.add('embed-mode');
+    this.status(null);
+    toast('Este servidor sólo ofrece su propio reproductor web.');
+    // Se cuenta el progreso como "abierto" para Seguir viendo.
+    invoke('save_progress', { card: this.card, episode: this.ep, position: 1, duration: 0 }).catch(() => {});
+    focusEl($('#p-servers'));
+  },
+
+  destroyMedia() {
+    const v = this.video();
+    if (this.hls) { this.hls.destroy(); this.hls = null; }
+    v.pause();
+    v.removeAttribute('src');
+    v.load();
+    $('#embed').src = 'about:blank';
+  },
+
+  status(msg, err = false) {
+    const box = $('#player-loading');
+    box.hidden = !msg;
+    $('.spinner', box).hidden = !!err;
+    $('#player-status').textContent = msg || '';
+  },
+
+  async saveProgress() {
+    const v = this.video();
+    if (!this.active || !v.duration || !isFinite(v.duration) || v.currentTime < 3) return;
+    try {
+      const became = await invoke('save_progress', { card: this.card, episode: this.ep, position: v.currentTime, duration: v.duration });
+      if (became) state.homeAt = 0;
+    } catch (e) {
+      console.warn(e);
+    }
+  },
+
+  scrobble(action) {
+    const v = this.video();
+    if (!v.duration) return;
+    const pr = (v.currentTime / v.duration) * 100;
+    invoke('trakt_scrobble', { slug: this.slug, episode: this.ep, action, progress: pr }).catch((e) => console.warn('scrobble', e));
+  },
+
+  async stop(navigate = true) {
+    await this.saveProgress();
+    if (this.scrobbled) this.scrobble('stop');
+    clearInterval(this.saveTimer);
+    clearTimeout(this.nextTimer);
+    this.destroyMedia();
+    this.active = false;
+    this.session++;
+    if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+    if (navigate) history.back();
+  },
+
+  close() {
+    if (!this.active) return;
+    this.stop(false);
+    this.active = false;
+    const p = this.el();
+    p.hidden = true;
+    $('#topbar').hidden = false;
+    $('#view').hidden = false;
+    state.homeAt = Math.min(state.homeAt, Date.now() - 4 * 60 * 1000); // refresca "Seguir viendo"
+  },
+
+  goEpisode(delta) {
+    const n = this.ep + delta;
+    if (n < 1) return;
+    this.saveProgress();
+    location.replace(`#/ver/${encodeURIComponent(this.slug)}/${n}`);
+  },
+
+  showUI() {
+    const p = this.el();
+    p.classList.remove('idle');
+    clearTimeout(this.idleTimer);
+    this.idleTimer = setTimeout(() => {
+      const v = this.video();
+      if (!v.paused && !$('.modal-back') && $('#p-next-card').hidden && !p.classList.contains('embed-mode')) p.classList.add('idle');
+    }, 3500);
+  },
+
+  togglePlay() {
+    const v = this.video();
+    if (v.paused) v.play().catch(() => {}); else v.pause();
+  },
+
+  seek(d) {
+    const v = this.video();
+    if (!v.duration) return;
+    v.currentTime = Math.max(0, Math.min(v.duration - 1, v.currentTime + d));
+    const f = h('div', { class: 'seek-flash', style: d < 0 ? { left: '12%' } : { right: '12%' } }, d < 0 ? `« ${-d}s` : `${d}s »`);
+    this.el().append(f);
+    setTimeout(() => f.remove(), 650);
+    this.updateTime();
+  },
+
+  updateTime() {
+    const v = this.video();
+    const d = v.duration || 0, c = v.currentTime || 0;
+    const pct = d ? (c / d) * 100 : 0;
+    $('#p-fill').style.width = pct + '%';
+    $('#p-knob').style.left = pct + '%';
+    if (v.buffered.length && d) $('#p-buffer').style.width = (v.buffered.end(v.buffered.length - 1) / d) * 100 + '%';
+    $('#p-time').textContent = `${fmtTime(c)} / ${fmtTime(d)}`;
+    $('#p-progress').setAttribute('aria-valuenow', Math.round(pct));
+  },
+
+  openServers() {
+    const list = h('div', { class: 'list' }, this.servers.map((s, i) =>
+      btn(`${i === this.serverIdx ? '▶ ' : ''}${s.name}${s.lang ? ` · ${s.lang}` : ''}`, () => {
+        closeModal();
+        this.startAt = this.video().currentTime || this.startAt;
+        this.tryServers(i, this.session, true);
+      }, i === this.serverIdx ? 'sel' : '', i === this.serverIdx ? { 'data-autofocus': true } : {})));
+    openModal([h('h2', {}, 'Servidores'), list, h('div', { class: 'row-btns' }, btn('Cerrar', () => closeModal()))]);
+  },
+
+  showNextCard() {
+    if (!this.info?.has_next || !state.settings?.autoplay_next) return;
+    const card = $('#p-next-card');
+    if (!card.hidden) return;
+    card.hidden = false;
+    this.el().classList.remove('idle');
+    let n = 10;
+    $('#p-next-count').textContent = n;
+    focusEl($('#p-next-now'));
+    const step = () => {
+      n--;
+      $('#p-next-count').textContent = n;
+      if (n <= 0) { card.hidden = true; this.goEpisode(1); return; }
+      this.nextTimer = setTimeout(step, 1000);
+    };
+    this.nextTimer = setTimeout(step, 1000);
+  },
+
+  /** Teclas dentro del reproductor. Devuelve true si se ha gestionado. */
+  handleKey(e) {
+    if ($('.modal-back')) return false;
+    const key = e.key;
+    const media = { MediaPlayPause: () => this.togglePlay(), MediaPlay: () => this.video().play(), MediaPause: () => this.video().pause(), MediaFastForward: () => this.seek(30), MediaRewind: () => this.seek(-30), MediaTrackNext: () => this.goEpisode(1), MediaTrackPrevious: () => this.goEpisode(-1), ' ': () => this.togglePlay() };
+    if (media[key]) { media[key](); this.showUI(); return true; }
+    if (key === 'Escape' || key === 'GoBack' || key === 'BrowserBack' || key === 'Backspace') {
+      if (!$('#p-next-card').hidden) { clearTimeout(this.nextTimer); $('#p-next-card').hidden = true; return true; }
+      history.back();
+      return true;
+    }
+    const p = this.el();
+    const idle = p.classList.contains('idle');
+    this.showUI();
+    if (idle && !p.classList.contains('embed-mode')) {
+      // Controles ocultos: izquierda/derecha = saltar, OK = pausa, arriba/abajo = mostrar.
+      if (key === 'ArrowLeft') { this.seek(-10); return true; }
+      if (key === 'ArrowRight') { this.seek(10); return true; }
+      if (key === 'Enter' || e.keyCode === 23) { this.togglePlay(); return true; }
+      if (key === 'ArrowUp' || key === 'ArrowDown') { focusEl($('#p-play')); return true; }
+    }
+    if (document.activeElement === $('#p-progress')) {
+      if (key === 'ArrowLeft') { this.seek(-10); return true; }
+      if (key === 'ArrowRight') { this.seek(10); return true; }
+      if (key === 'Enter') { this.togglePlay(); return true; }
+    }
+    return false;
+  },
+
+  init() {
+    const v = this.video();
+    const p = this.el();
+    v.addEventListener('timeupdate', () => {
+      this.updateTime();
+      if (v.duration && v.duration - v.currentTime < 25 && v.duration > 120) this.showNextCard();
+    });
+    v.addEventListener('progress', () => this.updateTime());
+    v.addEventListener('play', () => {
+      $('#p-play').textContent = '❚❚';
+      this.showUI();
+      this.scrobble('start');
+      this.scrobbled = true;
+      clearInterval(this.saveTimer);
+      this.saveTimer = setInterval(() => this.saveProgress(), 10000);
+    });
+    v.addEventListener('pause', () => {
+      $('#p-play').textContent = '▶';
+      this.showUI();
+      this.saveProgress();
+      if (!v.ended) this.scrobble('pause');
+    });
+    v.addEventListener('ended', () => {
+      this.saveProgress();
+      this.scrobble('stop');
+      this.scrobbled = false;
+      this.showNextCard();
+    });
+    v.addEventListener('waiting', () => this.status('Cargando…'));
+    v.addEventListener('playing', () => this.status(null));
+
+    $('#p-back').onclick = () => history.back();
+    $('#p-play').onclick = () => this.togglePlay();
+    $('#p-rew').onclick = () => this.seek(-10);
+    $('#p-fwd').onclick = () => this.seek(10);
+    $('#p-next').onclick = () => this.goEpisode(1);
+    $('#p-prev').onclick = () => this.goEpisode(-1);
+    $('#p-servers').onclick = () => this.openServers();
+    $('#p-full').onclick = () => (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()).catch(() => {});
+    $('#p-next-now').onclick = () => { clearTimeout(this.nextTimer); $('#p-next-card').hidden = true; this.goEpisode(1); };
+    $('#p-next-cancel').onclick = () => { clearTimeout(this.nextTimer); $('#p-next-card').hidden = true; focusEl($('#p-play')); };
+
+    // Táctil y ratón: toque = mostrar/ocultar controles; doble toque a los lados = ±10 s.
+    let lastTap = 0, tapTimer = null;
+    const surface = $('#player-ui');
+    surface.addEventListener('pointerup', (e) => {
+      if (e.target.closest('button, .p-progress')) return;
+      const now = Date.now();
+      const x = e.clientX / window.innerWidth;
+      if (now - lastTap < 320) {
+        clearTimeout(tapTimer);
+        if (x < 0.35) this.seek(-10);
+        else if (x > 0.65) this.seek(10);
+        else this.togglePlay();
+        lastTap = 0;
+        return;
+      }
+      lastTap = now;
+      tapTimer = setTimeout(() => {
+        if (p.classList.contains('idle')) this.showUI();
+        else if (e.pointerType === 'mouse') this.togglePlay();
+        else { p.classList.add('idle'); }
+      }, 330);
+    });
+    p.addEventListener('pointermove', (e) => { if (e.pointerType === 'mouse') this.showUI(); });
+
+    // Barra de progreso arrastrable.
+    const bar = $('#p-progress');
+    const seekTo = (e) => {
+      const r = bar.getBoundingClientRect();
+      const x = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width));
+      if (v.duration) v.currentTime = x * v.duration;
+      this.updateTime();
+    };
+    bar.addEventListener('pointerdown', (e) => {
+      bar.setPointerCapture(e.pointerId);
+      seekTo(e);
+      const mv = (ev) => { seekTo(ev); this.showUI(); };
+      const up = () => { bar.removeEventListener('pointermove', mv); bar.removeEventListener('pointerup', up); };
+      bar.addEventListener('pointermove', mv);
+      bar.addEventListener('pointerup', up);
+    });
+
+    window.addEventListener('beforeunload', () => this.saveProgress());
+    document.addEventListener('visibilitychange', () => { if (document.hidden && this.active) { this.saveProgress(); } });
+  },
+};
+
+// ============================================================ arranque
+
+async function boot() {
+  try {
+    state.info = await invoke('app_info');
+    state.settings = await invoke('get_settings');
+  } catch (e) {
+    console.error(e);
+  }
+  document.body.classList.toggle('tv', isTV());
+  if (isTV()) document.body.classList.add('kbd');
+  player.init();
+  await router();
+}
+
+boot();
