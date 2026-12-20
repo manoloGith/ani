@@ -277,6 +277,23 @@ fn path_segments(href: &str) -> Vec<&str> {
     path.split(['?', '#']).next().unwrap_or("").split('/').filter(|s| !s.is_empty()).collect()
 }
 
+/// ¿Está el enlace dentro de una pestaña/sección de donghuas, OVAs o hentai?
+fn in_excluded_tab(a: ElementRef) -> bool {
+    let mut cur = a.parent();
+    while let Some(n) = cur {
+        if let Some(el) = n.value().as_element() {
+            let id = el.id().unwrap_or("").to_lowercase();
+            let class = el.attr("class").unwrap_or("").to_lowercase();
+            let bad = |t: &str| t.split(|c: char| !c.is_alphanumeric()).any(|w| matches!(w, "donghua" | "donghuas" | "ova" | "ovas" | "hentai"));
+            if bad(&id) || class.split_whitespace().any(bad) {
+                return true;
+            }
+        }
+        cur = n.parent();
+    }
+    false
+}
+
 /// «Hoy» → 0, «Ayer» → 1, «Viernes 18» → días desde el último día 18.
 fn days_ago(text: &str, today: chrono::NaiveDate) -> Option<u32> {
     use chrono::Datelike;
@@ -545,6 +562,10 @@ impl Parser {
                 continue;
             }
             let Ok(ep) = segs[1].parse::<u32>() else { continue };
+            // Sólo anime: fuera las pestañas de Donghuas, OVAs y Hentai.
+            if in_excluded_tab(a) {
+                continue;
+            }
             let slug = segs[0].to_string();
             let days = days_ago(&text_of(a), today).or_else(|| a.parent().and_then(ElementRef::wrap).and_then(|p| days_ago(&text_of(p), today)));
             if let Some(i) = out.iter().position(|(_, _, c)| c.slug == slug && c.episode == Some(ep)) {
@@ -823,7 +844,7 @@ mod tests {
         let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 20).unwrap();
         let l = p().parse_latest_episodes_at(html, today);
         let order: Vec<&str> = l.iter().map(|c| c.slug.as_str()).collect();
-        assert_eq!(order, ["kanata-kara", "dong", "tank-chair", "ao", "viejo"]);
+        assert_eq!(order, ["kanata-kara", "tank-chair", "ao", "viejo"]);
         assert_eq!(days_ago("Ep 11 Viernes 18", today), Some(2));
     }
 

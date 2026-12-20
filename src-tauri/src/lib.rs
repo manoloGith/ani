@@ -686,7 +686,30 @@ async fn app_info(st: AppState<'_>) -> Res<AppInfo> {
 
 #[tauri::command]
 async fn filters(st: AppState<'_>) -> Res<Value> {
-    Ok(serde_json::to_value(&st.jk.read().await.def().filters).map_err(e2s)?)
+    let mut v = serde_json::to_value(&st.jk.read().await.def().filters).map_err(e2s)?;
+    // Sólo anime: fuera OVAs, ONAs, especiales y donghuas.
+    if let Some(t) = v.get_mut("tipo").and_then(Value::as_array_mut) {
+        t.retain(|o| matches!(o.get(0).and_then(Value::as_str), Some("" | "animes" | "peliculas")));
+        if let Some(first) = t.first_mut() {
+            *first = json!(["", "Series y películas"]);
+        }
+    }
+    if let Some(c) = v.get_mut("categoria").and_then(Value::as_array_mut) {
+        c.retain(|o| !o.get(0).and_then(Value::as_str).unwrap_or("").contains("donghua"));
+    }
+    Ok(v)
+}
+
+/// ¿Es anime (serie o película)? Fuera OVAs, ONAs, especiales y donghuas.
+fn is_anime(c: &AnimeCard) -> bool {
+    let k = c.kind.as_deref().unwrap_or("").to_lowercase();
+    let bad = ["ova", "ona", "especial", "special", "donghua", "hentai"];
+    !bad.iter().any(|b| k.split(|ch: char| !ch.is_alphanumeric()).any(|w| w == *b || (b.len() > 3 && w.starts_with(b))))
+        && !c.slug.contains("donghua")
+}
+
+fn only_anime(items: &mut Vec<AnimeCard>) {
+    items.retain(is_anime);
 }
 
 // ============================================================ catálogo
@@ -709,9 +732,10 @@ struct Home {
 #[tauri::command]
 async fn home(st: AppState<'_>) -> Res<Home> {
     let jk = st.jk.read().await.clone();
-    let airing_f = DirectoryFilters { estado: Some("emision".into()), ..Default::default() };
-    let popular_f = DirectoryFilters { filtro: Some("popularidad".into()), ..Default::default() };
-    let upcoming_f = DirectoryFilters { estado: Some("estrenos".into()), ..Default::default() };
+    let anime = || Some("animes".to_string());
+    let airing_f = DirectoryFilters { estado: Some("emision".into()), tipo: anime(), ..Default::default() };
+    let popular_f = DirectoryFilters { filtro: Some("popularidad".into()), tipo: anime(), ..Default::default() };
+    let upcoming_f = DirectoryFilters { estado: Some("estrenos".into()), tipo: anime(), ..Default::default() };
     let (h, a, p, u) = tokio::join!(jk.home(), jk.directory(&airing_f, 1), jk.directory(&popular_f, 1), jk.directory(&upcoming_f, 1));
     let mut out = Home { my_list: st.store.read(|d| d.my_list.clone()), ..Default::default() };
     match h {
@@ -733,6 +757,9 @@ async fn home(st: AppState<'_>) -> Res<Home> {
     match u {
         Ok(p) => out.upcoming = p.items,
         Err(e) => out.errors.push(format!("estrenos: {e:#}")),
+    }
+    for v in [&mut out.featured, &mut out.airing, &mut out.popular, &mut out.upcoming] {
+        only_anime(v);
     }
     st.remember_covers(&out.airing);
     st.remember_covers(&out.popular);
@@ -762,7 +789,15 @@ async fn home_local(st: AppState<'_>) -> Res<Value> {
 #[tauri::command]
 async fn directory(st: AppState<'_>, filters: DirectoryFilters, page: Option<u32>) -> Res<Page<AnimeCard>> {
     let jk = st.jk.read().await.clone();
-    let p = jk.directory(&filters, page.unwrap_or(1)).await.map_err(|e| format!("{e:#}"))?;
+    let mut filters = filters;
+    if filters.categoria.as_deref().is_some_and(|c| c.contains("donghua")) {
+        filters.categoria = None;
+    }
+    if !matches!(filters.tipo.as_deref(), Some("animes" | "peliculas")) {
+        filters.tipo = None;
+    }
+    let mut p = jk.directory(&filters, page.unwrap_or(1)).await.map_err(|e| format!("{e:#}"))?;
+    only_anime(&mut p.items);
     st.remember_covers(&p.items);
     Ok(p)
 }
@@ -770,7 +805,8 @@ async fn directory(st: AppState<'_>, filters: DirectoryFilters, page: Option<u32
 #[tauri::command]
 async fn search(st: AppState<'_>, query: String, page: Option<u32>) -> Res<Page<AnimeCard>> {
     let jk = st.jk.read().await.clone();
-    let p = jk.search(&query, page.unwrap_or(1)).await.map_err(|e| format!("{e:#}"))?;
+    let mut p = jk.search(&query, page.unwrap_or(1)).await.map_err(|e| format!("{e:#}"))?;
+    only_anime(&mut p.items);
     st.remember_covers(&p.items);
     Ok(p)
 }
