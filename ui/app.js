@@ -1143,7 +1143,7 @@ async function renderSettings(_m, token) {
         'Automático: extractores internos para los reproductores de jkanime y yt-dlp para el resto.'),
       toggle(s, 'autoplay_next', 'Reproducir el siguiente episodio automáticamente'),
       info.platform === 'android' ? toggle(s, 'native_player', 'Reproductor nativo (ExoPlayer)', 'Recomendado en Android TV: va más fluido y gestiona él mismo el colchón. Si un vídeo falla, se prueba el reproductor integrado.') : null,
-      toggle(s, 'skip_intro', 'Botón «Saltar intro» y «Saltar resumen»', 'Tiempos de IntroDB (introdb.app), una base de datos colaborativa. En los créditos aparece el siguiente episodio. Necesita la serie vinculada con Trakt o TMDB.'),
+      toggle(s, 'skip_intro', 'Botón «Saltar intro» y «Saltar resumen»', 'Tiempos de AniSkip (específica de anime, por MyAnimeList) y, si no tiene el episodio, de IntroDB. En los créditos aparece el siguiente episodio.'),
       toggle(s, 'skip_intro_auto', 'Saltar la intro y el resumen automáticamente'),
       choice(s, 'watched_threshold', 'Marcar como visto al llegar al', [[70, '70 %'], [80, '80 %'], [85, '85 %'], [90, '90 %'], [95, '95 %']]),
       text(s, 'remote_resolver_url', 'Resolutor remoto (URL)', 'Ej.: http://192.168.1.20:7878 — el programa ani-resolver en tu PC ejecuta yt-dlp para la TV.', 'url'),
@@ -1775,18 +1775,19 @@ const player = {
     openModal([h('h2', {}, 'Servidores'), list, h('div', { class: 'row-btns' }, btn('Cerrar', () => closeModal()))]);
   },
 
-  /** Intro, resumen y créditos de IntroDB. */
+  /** Intro, resumen y créditos (AniSkip o IntroDB). */
   async loadSkip(slug, ep, session) {
     try {
       const r = await invoke('skip_segments', { slug, episode: ep });
       if (session !== this.session || !r) return;
-      if (r.error) { this.log(`IntroDB: ${r.error}`); return; }
+      if (r.error) { this.log(`Saltar intro: ${r.error}`); return; }
       const fmt = (sg) => `${fmtTime(sg.start)}–${sg.end > 0 ? fmtTime(sg.end) : 'final'}`;
       const parts = [['intro', 'intro'], ['recap', 'resumen'], ['outro', 'créditos']].filter(([k]) => r[k]).map(([k, n]) => `${n} ${fmt(r[k])}`);
-      this.log(parts.length ? `IntroDB (T${r.season ?? '-'}E${r.episode ?? '-'}): ${parts.join(' · ')}` : `IntroDB: sin datos para T${r.season}E${r.episode} (${r.imdb})`);
+      const where = r.source === 'AniSkip' ? `AniSkip (ep. ${r.episode})` : `IntroDB (T${r.season ?? '-'}E${r.episode ?? '-'})`;
+      this.log(parts.length ? `${where}: ${parts.join(' · ')}` : `Saltar intro: sin datos en AniSkip ni en IntroDB para este episodio`);
       this.skip = r;
     } catch (e) {
-      if (session === this.session) this.log(`IntroDB: ${errMsg(e)}`, 'err');
+      if (session === this.session) this.log(`Saltar intro: ${errMsg(e)}`, 'err');
     }
   },
 

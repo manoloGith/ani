@@ -10,6 +10,7 @@
 //! - [`store`]: persistencia local de ajustes, progreso y "Mi lista".
 
 pub mod http;
+pub mod aniskip;
 pub mod introdb;
 pub mod jkanime;
 pub mod meta;

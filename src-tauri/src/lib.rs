@@ -286,6 +286,37 @@ impl Core {
 
     /// Vínculo con Trakt del anime; si no existe se busca automáticamente
     /// (p. ej. al reproducir desde "Últimos episodios" sin abrir la ficha).
+    /// Segmentos de AniSkip; `None` si no tiene datos de ese episodio.
+    async fn aniskip(&self, slug: &str, episode: u32) -> Result<Option<Value>, String> {
+        let key = format!("aniskip:{slug}:{episode}");
+        if let Some(v) = self.skip_cache.lock().await.get(&key) {
+            return Ok((!v.is_null()).then(|| v.clone()));
+        }
+        let mal = match self.store.read(|d| d.mal_ids.get(slug).copied()) {
+            Some(id) => id,
+            None => {
+                let title = self.store.read(|d| {
+                    d.progress.get(slug).map(|p| p.card.title.clone()).or_else(|| d.my_list.iter().find(|c| c.slug == slug).map(|c| c.title.clone()))
+                });
+                let title = title.filter(|t| !t.is_empty()).unwrap_or_else(|| slug.replace('-', " "));
+                let id = ani_core::aniskip::mal_id(&self.http, &meta::base_title(&title), slug).await.map_err(|e| format!("AniSkip: {e:#}"))?;
+                let Some(id) = id else { return Ok(None) };
+                let _ = self.store.write(|d| {
+                    d.mal_ids.insert(slug.to_string(), id);
+                });
+                id
+            }
+        };
+        let segs = ani_core::aniskip::segments(&self.http, mal, episode).await.map_err(|e| format!("AniSkip: {e:#}"))?;
+        let v = if segs.intro.is_some() || segs.outro.is_some() || segs.recap.is_some() {
+            json!({ "source": "AniSkip", "intro": segs.intro, "recap": segs.recap, "outro": segs.outro, "mal": mal, "episode": episode })
+        } else {
+            Value::Null
+        };
+        self.skip_cache.lock().await.insert(key, v.clone());
+        Ok((!v.is_null()).then_some(v))
+    }
+
     /// Guarda el progreso; si el episodio pasa a visto y `history`, lo añade al
     /// historial de Trakt en segundo plano.
     fn record_progress(self: &Arc<Self>, card: &AnimeCard, episode: u32, pos: f64, dur: f64, history: bool) -> anyhow::Result<bool> {
@@ -902,7 +933,17 @@ async fn skip_segments(st: AppState<'_>, slug: String, episode: u32) -> Res<Valu
     if !st.store.settings().skip_intro {
         return Ok(Value::Null);
     }
-    let Some(mut link) = st.link_or_auto(&slug).await else { return Ok(json!({ "error": "sin vincular con Trakt/TMDB" })) };
+    // 1) AniSkip (por id de MyAnimeList, con el título original de jkanime).
+    let mut aniskip_err = None;
+    match st.aniskip(&slug, episode).await {
+        Ok(Some(v)) => return Ok(v),
+        Ok(None) => {}
+        Err(e) => aniskip_err = Some(e),
+    }
+    // 2) IntroDB (por id de IMDb vía Trakt/TMDB).
+    let Some(mut link) = st.link_or_auto(&slug).await else {
+        return Ok(json!({ "error": aniskip_err.unwrap_or_else(|| "sin datos en AniSkip y sin vincular con Trakt/TMDB".into()) }));
+    };
     if link.imdb.is_none() {
         let mut imdb = None;
         if link.trakt_id > 0 {
@@ -932,7 +973,7 @@ async fn skip_segments(st: AppState<'_>, slug: String, episode: u32) -> Res<Valu
         return Ok(v.clone());
     }
     let segs = ani_core::introdb::segments(&st.http, &imdb, season, number).await.map_err(|e| format!("{e:#}"))?;
-    let v = json!({ "intro": segs.intro, "recap": segs.recap, "outro": segs.outro, "imdb": imdb, "season": season, "episode": number });
+    let v = json!({ "source": "IntroDB", "intro": segs.intro, "recap": segs.recap, "outro": segs.outro, "imdb": imdb, "season": season, "episode": number });
     st.skip_cache.lock().await.insert(key, v.clone());
     Ok(v)
 }
