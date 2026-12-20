@@ -428,7 +428,9 @@ async fn download_for(st: &AppState, id: &str, url: &str, headers: &HashMap<Stri
     })
     .await
     .clone()
-    .filter(|d| !d.is_stopped() && !d.failed.load(std::sync::atomic::Ordering::SeqCst))
+    // Aunque la descarga se haya rendido, lo ya bajado se sirve del disco y lo
+    // demás se pide al leerlo.
+    .filter(|d| !d.is_stopped())
 }
 
 fn serve_download(d: &Arc<crate::prefetch::Download>, range: Option<&HeaderValue>) -> Response<Body> {

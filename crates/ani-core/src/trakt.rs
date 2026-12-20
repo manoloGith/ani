@@ -308,6 +308,8 @@ impl Trakt {
             Ok(_) => Ok(()),
             // 409: ya se registró hace poco; no es un error real.
             Err(e) if e.to_string().contains("409") => Ok(()),
+            // Pausa pasado el 80 %: Trakt no la admite y no hace falta.
+            Err(e) if matches!(action, ScrobbleAction::Pause) && e.to_string().contains("progress_too_high") => Ok(()),
             Err(e) => Err(e),
         }
     }

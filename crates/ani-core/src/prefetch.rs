@@ -48,7 +48,10 @@ pub struct Download {
     readers: Mutex<HashMap<u64, usize>>,
     next_reader: AtomicU64,
     stop: AtomicBool,
+    /// Todos los trabajadores se rindieron: lo que falte se pide al leerlo.
     pub failed: AtomicBool,
+    workers: std::sync::atomic::AtomicUsize,
+    client: reqwest::Client,
 }
 
 impl Download {
@@ -100,6 +103,8 @@ impl Download {
             next_reader: AtomicU64::new(1),
             stop: AtomicBool::new(false),
             failed: AtomicBool::new(false),
+            workers: std::sync::atomic::AtomicUsize::new(WORKERS),
+            client: client.clone(),
         });
         for _ in 0..WORKERS {
             let (d, c) = (dl.clone(), client.clone());
@@ -167,12 +172,17 @@ impl Download {
                     self.pieces.lock().unwrap()[idx] = P::Missing;
                     errors += 1;
                     tracing::info!("trozo {idx} falló ({errors}): {e:#}");
-                    if errors >= 8 {
-                        self.failed.store(true, Ordering::SeqCst);
+                    // Este trabajador se retira (el servidor puede limitar las
+                    // conexiones); los demás siguen. Si se retiran todos, lo que
+                    // falte se descarga al leerlo.
+                    if errors >= 6 {
+                        if self.workers.fetch_sub(1, Ordering::SeqCst) == 1 {
+                            self.failed.store(true, Ordering::SeqCst);
+                        }
                         self.notify.notify_waiters();
                         return;
                     }
-                    tokio::time::sleep(Duration::from_millis(300 * errors as u64)).await;
+                    tokio::time::sleep(Duration::from_millis((500u64 << errors).min(15_000))).await;
                 }
             }
         }
@@ -218,8 +228,32 @@ impl Download {
                 None => bail!("fuera del archivo"),
                 _ => {}
             }
-            if self.failed.load(Ordering::SeqCst) {
-                bail!("la descarga falló");
+            if self.failed.load(Ordering::SeqCst) && state == Some(P::Missing) {
+                // Sin trabajadores: el trozo se pide aquí mismo (con reintentos).
+                self.pieces.lock().unwrap()[idx] = P::Busy;
+                let client = self.client.clone();
+                let mut last = None;
+                for attempt in 0..4u64 {
+                    match self.fetch_piece(&client, idx).await {
+                        Ok(()) => {
+                            last = None;
+                            break;
+                        }
+                        Err(e) => {
+                            last = Some(e);
+                            tokio::time::sleep(Duration::from_millis(700 * (attempt + 1))).await;
+                        }
+                    }
+                }
+                let mut p = self.pieces.lock().unwrap();
+                if let Some(e) = last {
+                    p[idx] = P::Missing;
+                    bail!("la descarga falló: {e:#}");
+                }
+                p[idx] = P::Done;
+                drop(p);
+                self.notify.notify_waiters();
+                break;
             }
             let n = self.notify.notified();
             if self.pieces.lock().unwrap()[idx] == P::Done {

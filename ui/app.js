@@ -1545,6 +1545,24 @@ const player = {
     return false;
   },
 
+  /** Si el vídeo MP4 da error a mitad, se recarga en el mismo punto (hasta 4 veces). */
+  watchMp4(v, url, session) {
+    let tries = 0;
+    const onErr = () => {
+      if (session !== this.session || !v.duration) return v.removeEventListener('error', onErr);
+      if (++tries > 4) { this.log('El vídeo sigue fallando: prueba otro servidor.', 'err'); this.status('Error de reproducción, cambia de servidor', true); return; }
+      const at = v.currentTime;
+      this.log(`Error a mitad del vídeo, reanudando en ${fmtTime(at)} (intento ${tries})…`, 'err');
+      setTimeout(() => {
+        if (session !== this.session) return;
+        v.src = url;
+        v.load();
+        v.addEventListener('loadedmetadata', () => { v.currentTime = at; v.play().catch(() => {}); }, { once: true });
+      }, 1000 * tries);
+    };
+    v.addEventListener('error', onErr);
+  },
+
   loadUrl(r, session) {
     return new Promise((resolve) => {
       const v = this.video();
@@ -1561,6 +1579,7 @@ const player = {
         v.play().catch(() => {});
         this.status(null);
         done(true);
+        if (r.kind !== 'hls') this.watchMp4(v, r.url, session);
       };
       const mediaErr = () => {
         const e = v.error;
@@ -1875,7 +1894,8 @@ const player = {
       $('#p-play').textContent = '▶';
       this.showUI();
       this.saveProgress();
-      if (!v.ended) this.scrobble('pause');
+      // Trakt rechaza «pausa» pasado el 80 % (progress_too_high).
+      if (!v.ended && v.duration && v.currentTime / v.duration < 0.8) this.scrobble('pause');
     });
     v.addEventListener('ended', () => {
       this.saveProgress();
