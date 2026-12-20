@@ -343,6 +343,31 @@ impl Trakt {
         Ok(())
     }
 
+    fn watchlist_body(link: &TraktLink) -> Value {
+        match link.kind {
+            MediaKind::Movie => json!({ "movies": [{ "ids": { "trakt": link.trakt_id } }] }),
+            MediaKind::Show => json!({ "shows": [{ "ids": { "trakt": link.trakt_id } }] }),
+        }
+    }
+
+    /// Añade o quita la serie/película de la lista de seguimiento ("watchlist") de Trakt.
+    pub async fn set_watchlist(&self, token: &str, link: &TraktLink, on: bool) -> Result<()> {
+        if link.trakt_id == 0 {
+            bail!("la serie no está vinculada con Trakt");
+        }
+        let path = if on { "/sync/watchlist" } else { "/sync/watchlist/remove" };
+        self.send_json(self.req(reqwest::Method::POST, path, Some(token)).json(&Self::watchlist_body(link))).await?;
+        Ok(())
+    }
+
+    /// Ids de Trakt (series y películas) de la watchlist.
+    pub async fn watchlist_ids(&self, token: &str) -> Result<Vec<u64>> {
+        let v = self.send_json(self.req(reqwest::Method::GET, "/sync/watchlist", Some(token))).await?;
+        Ok(v.as_array()
+            .map(|a| a.iter().filter_map(|i| i.pointer("/show/ids/trakt").or_else(|| i.pointer("/movie/ids/trakt")).and_then(Value::as_u64)).collect())
+            .unwrap_or_default())
+    }
+
     /// Episodios (temporada, número) marcados como vistos en Trakt.
     pub async fn watched_episodes(&self, token: &str, link: &TraktLink) -> Result<BTreeSet<(u32, u32)>> {
         let mut out = BTreeSet::new();

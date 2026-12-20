@@ -100,6 +100,9 @@ pub struct AnimeProgress {
     pub last_episode: u32,
     #[serde(default)]
     pub total_episodes: Option<u32>,
+    /// Último episodio publicado que se vio al abrir la ficha (aunque siga en emisión).
+    #[serde(default)]
+    pub known_episodes: Option<u32>,
     pub episodes: BTreeMap<u32, EpProgress>,
     pub updated: i64,
 }

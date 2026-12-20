@@ -30,6 +30,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
 import org.json.JSONObject
+import java.net.Socket
 
 /**
  * Reproductor a pantalla completa con ExoPlayer (Media3).
@@ -54,6 +55,30 @@ class PlayerActivity : Activity() {
     private lateinit var info: TextView
     private val handler = Handler(Looper.getMainLooper())
     private var finished = false
+    private var progressPort = 0
+    private var progressToken = ""
+    private var lastReport = 0L
+
+    /**
+     * Avisa a la app (servidor local en 127.0.0.1) de por dónde va el episodio,
+     * para que el progreso y Trakt se guarden aunque Android cierre la app.
+     * Socket directo: Android bloquea HttpURLConnection sin TLS en release.
+     */
+    private fun report(pos: Double, dur: Double, done: Boolean) {
+        if (progressPort <= 0 || dur <= 0) return
+        val port = progressPort
+        val path = "/progress?t=$progressToken&pos=$pos&dur=$dur&done=${if (done) 1 else 0}"
+        Thread {
+            try {
+                Socket("127.0.0.1", port).use { s ->
+                    s.soTimeout = 5000
+                    s.getOutputStream().write("GET $path HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n".toByteArray())
+                    s.getOutputStream().flush()
+                    s.getInputStream().read(ByteArray(64))
+                }
+            } catch (_: Exception) {}
+        }.start()
+    }
 
     private var introStart = -1.0
     private var introEnd = -1.0
@@ -93,6 +118,8 @@ class PlayerActivity : Activity() {
         recapStart = args.optDouble("recap_start", -1.0)
         recapEnd = args.optDouble("recap_end", -1.0)
         hasNext = args.optBoolean("has_next", false)
+        progressPort = args.optInt("progress_port", 0)
+        progressToken = args.optString("progress_token", "")
 
         val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
         view = PlayerView(this).apply {
@@ -202,6 +229,11 @@ class PlayerActivity : Activity() {
                 nextBtn.visibility = View.VISIBLE
                 nextBtn.requestFocus()
             }
+            val now = System.currentTimeMillis()
+            if (p.isPlaying && now - lastReport > 15_000) {
+                lastReport = now
+                report(t, dur, false)
+            }
             handler.postDelayed(this, 500)
         }
     }
@@ -264,6 +296,7 @@ class PlayerActivity : Activity() {
         if (finished) return
         finished = true
         val p = player
+        if (p != null && p.duration != C.TIME_UNSET) report(p.currentPosition / 1000.0, p.duration / 1000.0, action == "ended")
         val data = Intent()
         data.putExtra(RES_ACTION, action)
         data.putExtra(RES_POSITION, (p?.currentPosition ?: 0L) / 1000.0)

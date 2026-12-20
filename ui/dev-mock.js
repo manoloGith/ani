@@ -27,11 +27,12 @@
     app_info: () => ({ version: '0.1.0', platform: new URLSearchParams(location.search).get('platform') || 'windows', ytdlp_supported: true, scraper_version: 1, scraper_source: 'embebido', base_url: 'https://jkanime.net' }),
     filters: () => ({ tipo: [['', 'Todos'], ['animes', 'Series'], ['peliculas', 'Películas'], ['ovas', 'OVAs']], estado: [['', 'Todos'], ['emision', 'En emisión'], ['finalizados', 'Finalizados'], ['estrenos', 'Por estrenar']], genero: [['', 'Todos'], ['accion', 'Acción'], ['comedia', 'Comedia'], ['drama', 'Drama'], ['fantasia', 'Fantasía'], ['romance', 'Romance'], ['isekai', 'Isekai'], ['shounen', 'Shounen']], temporada: [['', 'Todas'], ['primavera', 'Primavera'], ['verano', 'Verano'], ['otoño', 'Otoño'], ['invierno', 'Invierno']], filtro: [['', 'Por fecha'], ['nombre', 'Por nombre'], ['popularidad', 'Por popularidad']], orden: [['', 'Descendente'], ['asc', 'Ascendente']] }),
     home: () => ({
-      continue_watching: cont(), my_list: store.list,
+      continue_watching: cont(), started: cont().slice(0, 1), my_list: store.list,
       latest: all.slice(0, 12).map((c, i) => ({ ...c, episode: 12 - (i % 5) })),
       featured: all.slice(8, 18), airing: all.slice(2, 14), popular: all.slice(5, 20).reverse(), upcoming: all.slice(12, 20).map((c) => ({ ...c, status: 'Por estrenar' })), errors: [],
     }),
-    home_local: () => ({ continue_watching: cont(), my_list: store.list }),
+    home_local: () => ({ continue_watching: cont(), started: cont().slice(0, 1), my_list: store.list }),
+    trakt_sync_list: () => 0,
     directory: ({ page }) => ({ items: all.map((c, i) => ({ ...c, slug: c.slug + (page > 1 ? '-' + page : ''), image: poster(c.title, i + page) })), has_next: page < 3 }),
     search: ({ query }) => ({ items: all.filter((c) => c.title.toLowerCase().includes(query.toLowerCase())), has_next: false }),
     anime: ({ slug: s }) => {

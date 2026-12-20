@@ -398,6 +398,16 @@ function isTV() {
 window.addEventListener('scroll', () => $('#topbar').classList.toggle('solid', window.scrollY > 30), { passive: true });
 window.addEventListener('hashchange', router);
 
+// Al entrar en «Buscar» desde el menú la búsqueda empieza de cero (las
+// recientes se conservan). Volver atrás desde una ficha mantiene los resultados.
+document.addEventListener('click', (e) => {
+  const nav = e.target.closest?.('.nav-item[data-route="#/buscar"]');
+  if (!nav) return;
+  state.search = { query: '', items: [], page: 1, hasNext: false };
+  delete state.focusMemory['#/buscar'];
+  if ((location.hash || '').startsWith('#/buscar')) { e.preventDefault(); history.replaceState(null, '', '#/buscar'); router(); }
+}, true);
+
 // ============================================================ tarjetas y filas
 
 function cardEl(c, { rowId = 'g', wide = false, onclick, tag, progress } = {}) {
@@ -476,11 +486,12 @@ async function renderHome(_m, token) {
   if (data.errors?.length && !data.latest.length && !data.airing.length) {
     parts.push(h('div', { class: 'notice' }, 'No se pudo cargar jkanime: ', data.errors.join(' · ')));
   }
+  const contCard = (rowId) => (c) => cardEl(c.card, { rowId, tag: `EP ${c.episode}`, progress: c.percent, onclick: () => play(c.card.slug, c.episode, c.position) });
   parts.push(
-    rowEl('continue', 'Seguir viendo', data.continue_watching.map((c) =>
-      cardEl(c.card, { rowId: 'continue', wide: false, tag: `EP ${c.episode}`, progress: c.percent, onclick: () => play(c.card.slug, c.episode, c.position) }))),
     rowEl('latest', 'Últimos episodios', data.latest.map((c) =>
       cardEl(c, { rowId: 'latest', tag: `EP ${c.episode}`, onclick: () => play(c.slug, c.episode) }))),
+    rowEl('continue', 'Seguir viendo', (data.continue_watching || []).map(contCard('continue'))),
+    rowEl('started', 'Has empezado', (data.started || []).map(contCard('started'))),
     rowEl('mylist', 'Mi lista', data.my_list.map((c) => cardEl(c, { rowId: 'mylist' }))),
     rowEl('airing', 'En emisión', data.airing.map((c) => cardEl(c, { rowId: 'airing' }))),
     rowEl('featured', 'Destacados', data.featured.map((c) => cardEl(c, { rowId: 'featured' }))),
@@ -533,7 +544,9 @@ async function renderExplore(_m, token) {
   f.fecha = f.fecha || [['', 'Todos'], ...Array.from({ length: year - 1980 }, (_, i) => [String(year - i), String(year - i)])];
   const ex = state.explore;
   const grid = h('div', { class: 'grid' });
-  const more = btn('Cargar más', () => load(ex.page + 1), '', { dataset: { key: 'explore:more' } });
+  // «Cargar más» no se desactiva mientras carga: un botón desactivado pierde el foco.
+  let loading = false;
+  const more = btn('Cargar más', () => { if (!loading) load(ex.page + 1); }, '', { dataset: { key: 'explore:more' } });
   const chips = h('div', { class: 'chips' });
 
   const drawChips = () => {
@@ -554,24 +567,29 @@ async function renderExplore(_m, token) {
     }), btn('Limpiar', () => { ex.filters = {}; drawChips(); load(1); }, 'small', { dataset: { key: 'chip:clear' } }));
   };
 
-  const draw = () => {
-    grid.replaceChildren(...ex.items.map((c) => cardEl(c, { rowId: 'explore' })));
+  const draw = (from = 0) => {
+    const cards = ex.items.slice(from).map((c) => cardEl(c, { rowId: 'explore' }));
+    if (from) appendKeepingFocus(grid, cards, more, ex.hasNext);
+    else grid.replaceChildren(...cards);
     if (!ex.items.length) grid.append(h('div', { class: 'empty' }, 'Sin resultados'));
     more.hidden = !ex.hasNext;
   };
 
   async function load(page) {
-    more.disabled = true;
+    loading = true;
+    more.textContent = 'Cargando…';
     try {
       const r = await invoke('directory', { filters: ex.filters, page });
+      const from = page === 1 ? 0 : ex.items.length;
       ex.items = page === 1 ? r.items : ex.items.concat(r.items);
       ex.page = page;
       ex.hasNext = r.has_next;
-      draw();
+      draw(from);
     } catch (e) {
       toast(errMsg(e), true);
     } finally {
-      more.disabled = false;
+      loading = false;
+      more.textContent = 'Cargar más';
     }
   }
 
@@ -580,21 +598,57 @@ async function renderExplore(_m, token) {
   if (!ex.items.length) await load(1); else draw();
   if (token === renderToken) restoreFocus($('.chip'));
   // Carga automática al llegar al final (táctil/ratón).
-  const io = new IntersectionObserver((ents) => { if (ents[0].isIntersecting && ex.hasNext && !more.disabled) load(ex.page + 1); });
+  const io = new IntersectionObserver((ents) => { if (ents[0].isIntersecting && ex.hasNext && !loading) load(ex.page + 1); });
   io.observe(more);
 }
 
 // ============================================================ Buscar
 
+/** Últimas 10 búsquedas (en este dispositivo). */
+function searchHistory() {
+  try { return JSON.parse(localStorage.getItem('ani-searches') || '[]'); } catch { return []; }
+}
+
+function rememberSearch(q) {
+  q = (q || '').trim();
+  if (q.length < 2) return;
+  const list = searchHistory().filter((x) => x.toLowerCase() !== q.toLowerCase());
+  list.unshift(q);
+  localStorage.setItem('ani-searches', JSON.stringify(list.slice(0, 10)));
+}
+
+/**
+ * Añade tarjetas a una rejilla sin perder el foco: si estaba en «Cargar más»
+ * (que puede desaparecer), pasa a la primera tarjeta nueva.
+ */
+function appendKeepingFocus(grid, cards, more, hasNext) {
+  const wasOnMore = document.activeElement === more;
+  grid.append(...cards);
+  if (wasOnMore && cards.length && (!hasNext || document.body.classList.contains('kbd'))) focusEl(cards[0]);
+}
+
 async function renderSearch(q, token) {
   const s = state.search;
   const input = h('input', { class: 'input focusable', type: 'search', placeholder: 'Buscar anime…', value: q || s.query, enterkeyhint: 'search', autocomplete: 'off', dataset: { key: 'search:input' } });
   const grid = h('div', { class: 'grid' });
-  const more = btn('Cargar más', () => run(s.query, s.page + 1), '', { hidden: true });
+  const more = btn('Cargar más', () => run(s.query, s.page + 1), '', { hidden: true, dataset: { key: 'search:more' } });
   let timer;
 
-  const draw = () => {
-    grid.replaceChildren(...s.items.map((c) => cardEl(c, { rowId: 'search' })));
+  const recent = h('div', { class: 'chips recent' });
+  const drawRecent = () => {
+    const typed = input.value.trim().toLowerCase();
+    const list = searchHistory().filter((q) => q.toLowerCase() !== typed && (!typed || q.toLowerCase().includes(typed)));
+    recent.replaceChildren(...(list.length ? [h('span', { class: 'muted' }, 'Recientes:')] : []), ...list.map((q, i) =>
+      h('button', { class: 'chip focusable', type: 'button', dataset: { key: `recent:${i}` }, onclick: () => { input.value = q; rememberSearch(q); run(q).then(() => { if (s.items.length && document.body.classList.contains('kbd')) focusEl($('.grid .card')); }); drawRecent(); } }, q)));
+  };
+  const draw = (from = 0) => {
+    const cards = s.items.slice(from).map((c) => {
+      const el = cardEl(c, { rowId: 'search' });
+      el.addEventListener('click', () => rememberSearch(s.query));
+      return el;
+    });
+    if (from) appendKeepingFocus(grid, cards, more, s.hasNext);
+    else grid.replaceChildren(...cards);
     if (s.query && !s.items.length) grid.append(h('div', { class: 'empty' }, 'Sin resultados'));
     more.hidden = !s.hasNext;
   };
@@ -606,20 +660,23 @@ async function renderSearch(q, token) {
     try {
       const r = await invoke('search', { query, page });
       if (query !== s.query) return;
+      const from = page === 1 ? 0 : s.items.length;
       s.items = page === 1 ? r.items : s.items.concat(r.items);
       s.page = page;
       s.hasNext = r.has_next;
-      draw();
+      draw(from);
     } catch (e) {
       toast(errMsg(e), true);
     }
   }
 
-  input.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(() => run(input.value), 600); });
+  input.addEventListener('input', () => { drawRecent(); clearTimeout(timer); timer = setTimeout(() => run(input.value), 600); });
   input.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' || e.keyCode === 23) {
       e.preventDefault();
       clearTimeout(timer);
+      rememberSearch(input.value);
+      drawRecent();
       run(input.value).then(() => {
         // En TV, tras buscar se baja a los resultados.
         if (document.body.classList.contains('kbd') && s.items.length) focusEl($('.grid .card'));
@@ -629,8 +686,10 @@ async function renderSearch(q, token) {
   });
 
   setView(h('div', { class: 'page' }, h('h1', {}, 'Buscar'),
-    h('div', { class: 'searchbox' }, input, btn('Buscar', () => run(input.value), 'primary', { dataset: { key: 'search:go' } })),
+    h('div', { class: 'searchbox' }, input, btn('Buscar', () => { rememberSearch(input.value); drawRecent(); run(input.value); }, 'primary', { dataset: { key: 'search:go' } })),
+    recent,
     grid, h('div', { class: 'row-btns' }, more)));
+  drawRecent();
   if (q && q !== s.query) await run(q); else draw();
   if (token !== renderToken) return;
   if (s.items.length) restoreFocus(); else focusEl(input, { instant: true });
@@ -640,11 +699,14 @@ async function renderSearch(q, token) {
 
 async function renderMyList() {
   const data = await invoke('home_local');
-  const grid = h('div', { class: 'grid' }, data.my_list.map((c) => cardEl(c, { rowId: 'list' })));
-  const cont = data.continue_watching;
+  // Aquí todo lleva a la ficha de la serie (con sus episodios), no a reproducir.
+  const pending = new Map((data.continue_watching || []).map((c) => [c.card.slug, c]));
+  const grid = h('div', { class: 'grid' }, data.my_list.map((c) => {
+    const p = pending.get(c.slug);
+    return cardEl(c, { rowId: 'list', tag: p ? `EP ${p.episode}` : undefined, progress: p?.percent });
+  }));
   setView(
-    h('div', { class: 'page' }, h('h1', {}, 'Mi lista'), data.my_list.length ? grid : h('div', { class: 'empty' }, 'Todavía no has añadido nada. Usa «+ Mi lista» en la ficha de un anime.')),
-    cont.length ? rowEl('continue2', 'Seguir viendo', cont.map((c) => cardEl(c.card, { rowId: 'continue2', tag: `EP ${c.episode}`, progress: c.percent, onclick: () => play(c.card.slug, c.episode, c.position) }))) : null,
+    h('div', { class: 'page' }, h('h1', {}, 'Mi lista'), data.my_list.length ? grid : h('div', { class: 'empty' }, 'Todavía no has añadido nada. Usa «+ Mi lista» en la ficha de un anime. Si tienes Trakt vinculado, también se guarda allí.')),
   );
   restoreFocus();
 }
@@ -871,6 +933,7 @@ async function renderAnime(slug, token) {
   setView(h('div', { class: 'detail' },
     h('div', { class: 'detail-bg', style: { backgroundImage: d.banner || d.image ? `url("${imgUrl(d.banner || d.image)}")` : '' } }),
     h('div', { class: 'detail-inner' },
+      !isTV() ? btn('‹ Volver', () => (history.length > 1 ? history.back() : (location.hash = '#/')), 'back-btn', { dataset: { key: 'detail:back' } }) : null,
       h('div', { class: 'detail-poster', style: { backgroundImage: d.image ? `url("${imgUrl(d.image)}")` : '' } }),
       h('div', {},
         h('h1', {}, d.title), meta,
@@ -915,7 +978,8 @@ async function renderAnime(slug, token) {
   })();
 
   async function syncTrakt() {
-    if (!view.trakt_link?.trakt_id) return;
+    // Sin vínculo manual también: la app busca la serie en Trakt sola.
+    if (view.trakt_link && !view.trakt_link.trakt_id && !view.trakt_link.auto) return;
     try {
       const p = await invoke('trakt_sync_anime', { card });
       if (p) { progress = p; drawEps(); drawPlay(); }
@@ -1411,10 +1475,12 @@ const player = {
       intro_start: sk.intro ? sk.intro.start : -1, intro_end: sk.intro ? sk.intro.end : -1,
       recap_start: sk.recap ? sk.recap.start : -1, recap_end: sk.recap ? sk.recap.end : -1,
       has_next: !!this.info?.has_next && state.settings?.autoplay_next !== false, has_prev: !!this.info?.has_prev,
+      // Para que el reproductor guarde el progreso (y Trakt) por su cuenta.
+      card: this.card, episode: this.ep,
     };
     this.log(`Abriendo ${name} en el reproductor nativo (ExoPlayer)…`);
     this.status(`Reproduciendo ${name}…`);
-    invoke('trakt_scrobble', { slug: this.slug, episode: this.ep, action: 'start', progress: 0 }).catch(() => {});
+    invoke('trakt_scrobble', { slug: this.slug, episode: this.ep, action: 'start', progress: 0, card: this.card }).catch(() => {});
     let res;
     try {
       res = await invoke('native_play', { args });
@@ -1429,13 +1495,18 @@ const player = {
     }
     this.startAt = 0;
     if (res.duration > 0 && res.position > 3) {
+      let became = false;
       try {
-        const became = await invoke('save_progress', { card: this.card, episode: this.ep, position: res.position, duration: res.duration });
-        if (became) state.homeAt = 0;
+        became = await invoke('save_progress', { card: this.card, episode: this.ep, position: res.position, duration: res.duration });
       } catch (e) { console.warn(e); }
-      const pr = (res.position / res.duration) * 100;
-      invoke('trakt_scrobble', { slug: this.slug, episode: this.ep, action: 'stop', progress: res.action === 'ended' ? 100 : pr })
-        .then((w) => { if (w) this.log(`Trakt: ${pr >= 80 || res.action === 'ended' ? 'marcado como visto' : 'detenido'} · ${w}`, 'ok'); })
+      state.homeAt = 0;
+      const pr = res.action === 'ended' ? 100 : (res.position / res.duration) * 100;
+      // Si ya pasó del 80 % mientras se veía, el reproductor lo marcó en Trakt
+      // por su cuenta; aquí sólo se cierra el «viendo ahora» sin repetirlo.
+      const doneBefore = pr >= 80 && !became;
+      if (doneBefore) this.log('Trakt: guardado como visto durante la reproducción.', 'ok');
+      else invoke('trakt_scrobble', { slug: this.slug, episode: this.ep, action: 'stop', progress: pr, card: this.card })
+        .then((w) => { if (w) this.log(`Trakt: ${pr >= 80 ? 'marcado como visto' : 'detenido'} · ${w}`, 'ok'); })
         .catch((e) => this.log(`Trakt: ${errMsg(e)}`, 'err'));
     }
     this.log(`Reproductor nativo cerrado (${res.action}) en ${fmtTime(res.position)}.`, 'ok');
@@ -1599,7 +1670,7 @@ const player = {
     if (!v.duration) return;
     const pr = (v.currentTime / v.duration) * 100;
     const names = { start: 'viendo ahora', pause: 'en pausa', stop: pr >= 80 ? 'marcado como visto' : 'detenido' };
-    invoke('trakt_scrobble', { slug: this.slug, episode: this.ep, action, progress: pr })
+    invoke('trakt_scrobble', { slug: this.slug, episode: this.ep, action, progress: pr, card: this.card })
       .then((what) => { if (what) this.log(`Trakt: ${names[action] || action} · ${what}`, 'ok'); })
       .catch((e) => {
         this.log(`Trakt: ${errMsg(e)}`, 'err');
@@ -1890,6 +1961,14 @@ async function boot() {
   if (isTV()) document.body.classList.add('kbd');
   player.init();
   await router();
+  // Mi lista se sincroniza con la watchlist de Trakt en segundo plano.
+  invoke('trakt_sync_list').then((n) => {
+    if (n > 0) {
+      state.homeAt = 0;
+      toast(`Mi lista sincronizada con Trakt (${n} cambios)`);
+      if ((location.hash || '#/') === '#/' || location.hash.startsWith('#/lista')) router();
+    }
+  }).catch(() => {});
 }
 
 boot();

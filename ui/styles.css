@@ -326,3 +326,9 @@ body.kbd .eprow:focus .playico { opacity: 1; }
 body.mark-mode .eprow { outline: 1px dashed #555; }
 .chip[disabled] { opacity: .45; }
 @media (max-width: 720px) { .eprow { grid-template-columns: 1fr; } .epnum { display: none; } }
+
+/* Búsquedas recientes y botón Volver de la ficha */
+.chips.recent { margin: 4px 0 14px; }
+.chips.recent:empty { display: none; }
+.chips.recent .chip::before { content: '↺ '; opacity: .7; }
+.back-btn { grid-column: 1 / -1; justify-self: start; margin-bottom: -6px; }

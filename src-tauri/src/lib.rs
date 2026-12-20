@@ -52,6 +52,8 @@ pub struct Core {
     rd_domains: Mutex<Option<Vec<String>>>,
     eps_cache: Mutex<HashMap<String, Vec<EpMeta>>>,
     skip_cache: Mutex<HashMap<String, Value>>,
+    /// Últimos episodios de la portada (para saber qué episodios ya se han publicado).
+    latest_cache: Mutex<Vec<AnimeCard>>,
     /// Página de configuración desde el móvil (si está abierta) y nº de guardados.
     setup: Mutex<Option<SetupServer>>,
     setup_saves: Arc<std::sync::atomic::AtomicU32>,
@@ -135,6 +137,50 @@ impl Core {
     fn trakt_client(&self) -> anyhow::Result<Trakt> {
         let (id, secret) = self.trakt_creds();
         Trakt::new(self.http.clone(), &id, &secret)
+    }
+
+    /// Reparte "Seguir viendo" (series de Mi lista, episodios sin ver ya
+    /// publicados) y "Has empezado" (series empezadas fuera de Mi lista).
+    fn split_continue(&self, latest: &[AnimeCard]) -> (Vec<ContinueItem>, Vec<ContinueItem>) {
+        let items = self.store.continue_watching();
+        let (mine, progress): (std::collections::HashSet<String>, HashMap<String, AnimeProgress>) =
+            self.store.read(|d| (d.my_list.iter().map(|c| c.slug.clone()).collect(), d.progress.clone()));
+        let mut newest: HashMap<&str, u32> = HashMap::new();
+        for c in latest {
+            if let Some(e) = c.episode {
+                let v = newest.entry(c.slug.as_str()).or_default();
+                *v = (*v).max(e);
+            }
+        }
+        let watched = |slug: &str, ep: u32| progress.get(slug).and_then(|p| p.episodes.get(&ep)).map(|e| e.watched).unwrap_or(false);
+        // ¿Está publicado? Si no se sabe, se muestra.
+        let released = |slug: &str, ep: u32| {
+            let p = progress.get(slug);
+            let known = p.and_then(|p| p.total_episodes.or(p.known_episodes)).into_iter().chain(newest.get(slug).copied()).max();
+            known.map(|k| ep <= k).unwrap_or(true)
+        };
+        let mut cont = Vec::new();
+        let mut started = Vec::new();
+        for it in items {
+            if watched(&it.card.slug, it.episode) || (it.position <= 0.0 && !released(&it.card.slug, it.episode)) {
+                continue;
+            }
+            if mine.contains(&it.card.slug) { cont.push(it) } else { started.push(it) }
+        }
+        // Episodios nuevos de series de Mi lista que aún no se han empezado.
+        for c in latest {
+            let Some(ep) = c.episode else { continue };
+            if !mine.contains(&c.slug) || cont.iter().any(|i| i.card.slug == c.slug) || watched(&c.slug, ep) {
+                continue;
+            }
+            let last_seen = progress.get(&c.slug).map(|p| p.last_episode).unwrap_or(0);
+            if last_seen > 0 && ep <= last_seen {
+                continue;
+            }
+            let card = AnimeCard { episode: None, ..c.clone() };
+            cont.push(ContinueItem { card, episode: if last_seen > 0 { last_seen + 1 } else { ep }, position: 0.0, percent: 0.0 });
+        }
+        (cont, started)
     }
 
     /// Guarda las carátulas de las tarjetas para reutilizarlas.
@@ -238,6 +284,47 @@ impl Core {
 
     /// Vínculo con Trakt del anime; si no existe se busca automáticamente
     /// (p. ej. al reproducir desde "Últimos episodios" sin abrir la ficha).
+    /// Guarda el progreso; si el episodio pasa a visto y `history`, lo añade al
+    /// historial de Trakt en segundo plano.
+    fn record_progress(self: &Arc<Self>, card: &AnimeCard, episode: u32, pos: f64, dur: f64, history: bool) -> anyhow::Result<bool> {
+        let became = self.store.save_progress(card, episode, pos, dur)?;
+        if became && history && self.store.read(|d| d.trakt_tokens.is_some()) {
+            let core = self.clone();
+            let card = card.clone();
+            tauri::async_runtime::spawn(async move {
+                let Some(link) = core.link_for_card(&card).await else { return };
+                if let Ok((t, tok)) = core.trakt_auth().await {
+                    let ep = core.map_ep(&link, episode).await;
+                    match t.add_history(&tok, &link, &[ep]).await {
+                        Ok(()) => tracing::info!("Trakt: {} episodio {episode} marcado como visto", card.slug),
+                        Err(e) => tracing::warn!("Trakt historial: {e:#}"),
+                    }
+                }
+            });
+        }
+        Ok(became)
+    }
+
+    /// Vínculo de la ficha; si no lo hay y la cuenta de Trakt está conectada,
+    /// lo busca solo (para que todo se guarde en Trakt sin pulsar nada).
+    async fn link_for_card(&self, card: &AnimeCard) -> Option<TraktLink> {
+        if let Some(l) = self.link_for(&card.slug) {
+            // Un vínculo automático sólo con TMDB (Trakt no respondió) se reintenta.
+            if !(l.auto && l.trakt_id == 0 && self.store.read(|d| d.trakt_tokens.is_some())) {
+                return Some(l);
+            }
+            if let Some(n) = self.auto_link(&card.slug, &card.title, l.kind == MediaKind::Movie).await.filter(|n| n.trakt_id > 0) {
+                return Some(n);
+            }
+            return Some(l);
+        }
+        if self.store.read(|d| d.trakt_tokens.is_none()) || card.title.is_empty() {
+            return self.link_or_auto(&card.slug).await;
+        }
+        let is_movie = card.kind.as_deref().map(|k| k.to_lowercase().contains("pel")).unwrap_or(false);
+        self.auto_link(&card.slug, &card.title, is_movie).await
+    }
+
     async fn link_or_auto(&self, slug: &str) -> Option<TraktLink> {
         if let Some(l) = self.link_for(slug) {
             return Some(l);
@@ -467,7 +554,10 @@ async fn filters(st: AppState<'_>) -> Res<Value> {
 
 #[derive(Serialize, Default)]
 struct Home {
+    /// Episodios sin ver de las series de Mi lista.
     continue_watching: Vec<ContinueItem>,
+    /// Series empezadas que no están en Mi lista.
+    started: Vec<ContinueItem>,
     my_list: Vec<AnimeCard>,
     latest: Vec<AnimeCard>,
     featured: Vec<AnimeCard>,
@@ -484,7 +574,7 @@ async fn home(st: AppState<'_>) -> Res<Home> {
     let popular_f = DirectoryFilters { filtro: Some("popularidad".into()), ..Default::default() };
     let upcoming_f = DirectoryFilters { estado: Some("estrenos".into()), ..Default::default() };
     let (h, a, p, u) = tokio::join!(jk.home(), jk.directory(&airing_f, 1), jk.directory(&popular_f, 1), jk.directory(&upcoming_f, 1));
-    let mut out = Home { continue_watching: st.store.continue_watching(), my_list: st.store.read(|d| d.my_list.clone()), ..Default::default() };
+    let mut out = Home { my_list: st.store.read(|d| d.my_list.clone()), ..Default::default() };
     match h {
         Ok((latest, featured)) => {
             st.remember_covers(&featured);
@@ -509,14 +599,23 @@ async fn home(st: AppState<'_>) -> Res<Home> {
     st.remember_covers(&out.popular);
     st.remember_covers(&out.upcoming);
     st.latest_with_covers(&jk, &mut out.latest).await;
+    if !out.latest.is_empty() {
+        *st.latest_cache.lock().await = out.latest.clone();
+    }
+    let (cont, started) = st.split_continue(&out.latest);
+    out.continue_watching = cont;
+    out.started = started;
     Ok(out)
 }
 
 /// Sólo los datos locales de la portada (rápido, sin red).
 #[tauri::command]
 async fn home_local(st: AppState<'_>) -> Res<Value> {
+    let latest: Vec<AnimeCard> = st.latest_cache.lock().await.clone();
+    let (cont, started) = st.split_continue(&latest);
     Ok(json!({
-        "continue_watching": st.store.continue_watching(),
+        "continue_watching": cont,
+        "started": started,
         "my_list": st.store.read(|d| d.my_list.clone()),
     }))
 }
@@ -556,6 +655,7 @@ async fn anime(st: AppState<'_>, slug: String) -> Res<AnimeView> {
             d.covers.insert(slug.clone(), img.clone());
         }
         if let Some(p) = d.progress.get_mut(&slug) {
+            p.known_episodes = total;
             if finished {
                 p.total_episodes = total;
             }
@@ -662,6 +762,23 @@ async fn skip_segments(st: AppState<'_>, slug: String, episode: u32) -> Res<Valu
     Ok(v)
 }
 
+/// El reproductor nativo avisa del progreso cada 15 s al servidor local: así se
+/// guarda (y llega a Trakt) aunque Android cierre la app sin volver a ella.
+/// Devuelve (puerto, clave) para el reproductor.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+fn native_progress_hook(core: &Arc<Core>, args: &Value) -> Option<(u16, String)> {
+    let card: AnimeCard = args.get("card").cloned().and_then(|c| serde_json::from_value(c).ok())?;
+    let episode = args.get("episode").and_then(Value::as_u64).filter(|&e| e > 0)? as u32;
+    let c = core.clone();
+    let hook: ani_core::proxy::ProgressHook = Arc::new(move |pos, dur, done| {
+        let pos = if done { dur } else { pos };
+        if let Err(e) = c.record_progress(&card, episode, pos, dur, true) {
+            tracing::warn!("progreso del reproductor nativo: {e:#}");
+        }
+    });
+    Some((core.proxy.port(), core.proxy.set_progress_hook(Some(hook))))
+}
+
 /// Reproduce con ExoPlayer (Android) y espera a que se cierre.
 #[tauri::command]
 async fn native_play(app: tauri::AppHandle, args: Value) -> Res<tauri_plugin_exoplayer::PlayResult> {
@@ -684,11 +801,27 @@ async fn native_play(app: tauri::AppHandle, args: Value) -> Res<tauri_plugin_exo
             recap_end: g("recap_end"),
             has_next: b("has_next"),
             has_prev: b("has_prev"),
+            progress_port: 0,
+            progress_token: String::new(),
         };
+        let mut pa = pa;
+        if let Some((port, token)) = native_progress_hook(&app.state::<Arc<Core>>(), &args) {
+            pa.progress_port = port;
+            pa.progress_token = token;
+        }
+        let core = app.state::<Arc<Core>>().inner().clone();
+        let token = pa.progress_token.clone();
         let handle = app.clone();
-        return tauri::async_runtime::spawn_blocking(move || handle.state::<tauri_plugin_exoplayer::ExoPlayer<tauri::Wry>>().play(pa))
+        let r = tauri::async_runtime::spawn_blocking(move || handle.state::<tauri_plugin_exoplayer::ExoPlayer<tauri::Wry>>().play(pa))
             .await
             .map_err(e2s)?;
+        // Se deja un momento para que llegue el último aviso antes de quitar el gancho.
+        let c = core.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+            c.proxy.clear_progress_hook(&token);
+        });
+        return r;
     }
     #[cfg(not(target_os = "android"))]
     {
@@ -719,30 +852,17 @@ async fn rd_enabled(st: AppState<'_>) -> Res<bool> {
 
 #[tauri::command]
 async fn save_progress(st: AppState<'_>, card: AnimeCard, episode: u32, position: f64, duration: f64) -> Res<bool> {
-    let became = st.store.save_progress(&card, episode, position, duration).map_err(e2s)?;
-    let s = st.store.settings();
-    if became && !s.trakt.scrobble && st.store.read(|d| d.trakt_tokens.is_some()) {
-        let core = st.inner().clone();
-        let slug = card.slug.clone();
-        if let Some(link) = core.link_or_auto(&slug).await {
-            tokio::spawn(async move {
-                if let Ok((t, tok)) = core.trakt_auth().await {
-                    let ep = core.map_ep(&link, episode).await;
-                    if let Err(e) = t.add_history(&tok, &link, &[ep]).await {
-                        tracing::warn!("Trakt historial: {e:#}");
-                    }
-                }
-            });
-        }
-    }
-    Ok(became)
+    // Con scrobble activo, el «visto» lo marca el scrobble al parar.
+    let history = !st.store.settings().trakt.scrobble;
+    st.inner().record_progress(&card, episode, position, duration, history).map_err(e2s)
 }
 
 #[tauri::command]
 async fn set_watched(st: AppState<'_>, card: AnimeCard, episodes: Vec<u32>, watched: bool, sync_trakt: Option<bool>) -> Res<Option<AnimeProgress>> {
     st.store.set_watched(&card, &episodes, watched).map_err(e2s)?;
     if sync_trakt.unwrap_or(true) {
-        if let Some(link) = st.link_for(&card.slug) {
+        let linked = if st.store.read(|d| d.trakt_tokens.is_some()) { st.link_for_card(&card).await } else { None };
+        if let Some(link) = linked {
             if let Ok((t, tok)) = st.trakt_auth().await {
                 let mut eps = Vec::new();
                 for e in &episodes {
@@ -758,7 +878,49 @@ async fn set_watched(st: AppState<'_>, card: AnimeCard, episodes: Vec<u32>, watc
 
 #[tauri::command]
 async fn toggle_my_list(st: AppState<'_>, card: AnimeCard) -> Res<bool> {
-    st.store.toggle_my_list(&card).map_err(e2s)
+    let on = st.store.toggle_my_list(&card).map_err(e2s)?;
+    // Mi lista también en la watchlist de Trakt (si la cuenta está vinculada).
+    if st.store.read(|d| d.trakt_tokens.is_some()) {
+        let core = st.inner().clone();
+        tokio::spawn(async move {
+            let Some(link) = core.link_for_card(&card).await else { return };
+            if let Ok((t, tok)) = core.trakt_auth().await {
+                if let Err(e) = t.set_watchlist(&tok, &link, on).await {
+                    tracing::warn!("watchlist de Trakt: {e:#}");
+                }
+            }
+        });
+    }
+    Ok(on)
+}
+
+/// Trae a Mi lista lo que haya en la watchlist de Trakt (sólo series ya
+/// vinculadas con una entrada de jkanime) y sube lo que falte allí.
+#[tauri::command]
+async fn trakt_sync_list(st: AppState<'_>) -> Res<u32> {
+    if st.store.read(|d| d.trakt_tokens.is_none()) {
+        return Ok(0);
+    }
+    let (t, tok) = st.trakt_auth().await.map_err(|e| format!("{e:#}"))?;
+    let ids = t.watchlist_ids(&tok).await.map_err(|e| format!("{e:#}"))?;
+    let (links, list, progress, covers) = st.store.read(|d| (d.trakt_links.clone(), d.my_list.clone(), d.progress.clone(), d.covers.clone()));
+    let mut added = 0u32;
+    for (slug, l) in &links {
+        if l.trakt_id == 0 || !ids.contains(&l.trakt_id) || list.iter().any(|c| &c.slug == slug) {
+            continue;
+        }
+        let card = progress.get(slug).map(|p| p.card.clone()).unwrap_or_else(|| AnimeCard { slug: slug.clone(), title: l.title.clone(), image: covers.get(slug).cloned(), ..Default::default() });
+        if st.store.toggle_my_list(&card).map_err(e2s)? {
+            added += 1;
+        }
+    }
+    for c in &list {
+        let l = match links.get(&c.slug) { Some(l) => Some(l.clone()), None => st.link_for_card(c).await };
+        if let Some(l) = l.filter(|l| l.trakt_id > 0 && !ids.contains(&l.trakt_id)) {
+            let _ = t.set_watchlist(&tok, &l, true).await;
+        }
+    }
+    Ok(added)
 }
 
 #[tauri::command]
@@ -905,10 +1067,10 @@ async fn trakt_link(st: AppState<'_>, slug: String, link: Option<TraktLink>) -> 
 /// Trae de Trakt los episodios vistos y los marca en local.
 #[tauri::command]
 async fn trakt_sync_anime(st: AppState<'_>, card: AnimeCard) -> Res<Option<AnimeProgress>> {
-    let Some(link) = st.link_for(&card.slug) else { return Ok(None) };
-    if !st.store.settings().trakt.sync_watched {
+    if !st.store.settings().trakt.sync_watched || st.store.read(|d| d.trakt_tokens.is_none()) {
         return Ok(None);
     }
+    let Some(link) = st.link_for_card(&card).await else { return Ok(None) };
     let (t, tok) = st.trakt_auth().await.map_err(|e| format!("{e:#}"))?;
     let seasons = if link.absolute { st.seasons_for(&link).await } else { vec![] };
     let watched: Vec<u32> = t
@@ -926,17 +1088,28 @@ async fn trakt_sync_anime(st: AppState<'_>, card: AnimeCard) -> Res<Option<Anime
 
 /// Devuelve un texto para el registro del reproductor (vacío si no aplica).
 #[tauri::command]
-async fn trakt_scrobble(st: AppState<'_>, slug: String, episode: u32, action: ScrobbleAction, progress: f64) -> Res<String> {
+async fn trakt_scrobble(st: AppState<'_>, slug: String, episode: u32, action: ScrobbleAction, progress: f64, card: Option<AnimeCard>) -> Res<String> {
     if !st.store.settings().trakt.scrobble || st.store.read(|d| d.trakt_tokens.is_none()) {
         return Ok(String::new());
     }
-    let Some(link) = st.link_or_auto(&slug).await else { return Err("no se encontró la serie en Trakt; vincúlala desde la ficha (botón Trakt)".into()) };
+    let link = match &card {
+        Some(c) if c.slug == slug => st.link_for_card(c).await,
+        _ => st.link_or_auto(&slug).await,
+    };
+    let Some(link) = link else { return Err("no se encontró la serie en Trakt; vincúlala desde la ficha (botón Trakt)".into()) };
     if link.trakt_id == 0 {
         return Err("la serie sólo está vinculada con TMDB; elige la serie de Trakt desde la ficha".into());
     }
     let (t, tok) = st.trakt_auth().await.map_err(|e| format!("{e:#}"))?;
     let ep = st.map_ep(&link, episode).await;
-    t.scrobble(&tok, action, &link, ep, progress).await.map_err(|e| format!("{e:#}"))?;
+    if let Err(e) = t.scrobble(&tok, action, &link, ep, progress).await {
+        // Si el scrobble falla al terminar, se marca igualmente como visto.
+        if matches!(action, ScrobbleAction::Stop) && progress >= 80.0 {
+            t.add_history(&tok, &link, &[ep]).await.map_err(|e2| format!("{e:#} · historial: {e2:#}"))?;
+        } else {
+            return Err(format!("{e:#}"));
+        }
+    }
     Ok(match link.kind {
         MediaKind::Movie => link.title.clone(),
         _ => format!("{} T{}E{}", link.title, ep.0, ep.1),
@@ -1313,6 +1486,7 @@ pub fn run() {
                 rd_domains: Mutex::new(None),
                 eps_cache: Mutex::new(HashMap::new()),
                 skip_cache: Mutex::new(HashMap::new()),
+                latest_cache: Mutex::new(Vec::new()),
                 setup: Mutex::new(None),
                 setup_saves: Arc::new(std::sync::atomic::AtomicU32::new(0)),
                 http,
@@ -1382,6 +1556,7 @@ pub fn run() {
             rd_enabled,
             stream_status,
             native_play,
+            trakt_sync_list,
             skip_segments,
             phone_setup_start,
             phone_setup_poll,

@@ -49,6 +49,30 @@ struct AppState {
     ahead: Arc<std::sync::Mutex<ReadAhead>>,
     current: Arc<std::sync::Mutex<Current>>,
     cache_dir: PathBuf,
+    progress: Arc<std::sync::Mutex<Option<(String, ProgressHook)>>>,
+}
+
+/// Recibe (posición, duración, terminado) del reproductor nativo.
+pub type ProgressHook = Arc<dyn Fn(f64, f64, bool) + Send + Sync>;
+
+#[derive(Deserialize)]
+struct ProgressQ {
+    t: String,
+    pos: f64,
+    dur: f64,
+    #[serde(default)]
+    done: u8,
+}
+
+async fn progress(State(st): State<AppState>, Query(q): Query<ProgressQ>) -> &'static str {
+    let hook = st.progress.lock().unwrap().as_ref().filter(|(t, _)| *t == q.t).map(|(_, h)| h.clone());
+    match hook {
+        Some(h) if q.pos.is_finite() && q.dur.is_finite() => {
+            h(q.pos, q.dur, q.done == 1);
+            "ok"
+        }
+        _ => "no",
+    }
 }
 
 type Cell = Arc<tokio::sync::OnceCell<Arc<Buffered>>>;
@@ -85,9 +109,10 @@ impl Proxy {
     pub async fn start_with(client: reqwest::Client, cache_dir: PathBuf) -> Result<Self> {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let port = listener.local_addr()?.port();
-        let state = AppState { client, sessions: Default::default(), port, ahead: Default::default(), current: Default::default(), cache_dir };
+        let state = AppState { client, sessions: Default::default(), port, ahead: Default::default(), current: Default::default(), cache_dir, progress: Default::default() };
         let app = Router::new()
             .route("/s/{id}", get(handle).options(preflight))
+            .route("/progress", get(progress))
             .with_state(state.clone());
         tokio::spawn(async move {
             if let Err(e) = axum::serve(listener, app).await {
@@ -100,6 +125,22 @@ impl Proxy {
 
     pub fn port(&self) -> u16 {
         self.state.port
+    }
+
+    /// Activa el aviso de progreso (`GET /progress?t=clave&pos=&dur=&done=`) y
+    /// devuelve la clave; `None` lo desactiva.
+    pub fn set_progress_hook(&self, hook: Option<ProgressHook>) -> String {
+        let token = format!("{:x}", rand_token());
+        *self.state.progress.lock().unwrap() = hook.map(|h| (token.clone(), h));
+        token
+    }
+
+    /// Quita el aviso de progreso sólo si sigue siendo el de esa clave.
+    pub fn clear_progress_hook(&self, token: &str) {
+        let mut g = self.state.progress.lock().unwrap();
+        if g.as_ref().is_some_and(|(t, _)| t == token) {
+            *g = None;
+        }
     }
 
     /// Registra un stream y devuelve la URL (servidor local) que debe usar el reproductor.
@@ -631,4 +672,31 @@ mod tests {
         let r = reqwest::get(format!("http://127.0.0.1:{}/s/nope?u=x", p.port())).await.unwrap();
         assert_eq!(r.status(), 404);
     }
+
+    #[tokio::test]
+    async fn progress_hook() {
+        let p = Proxy::start(reqwest::Client::new()).await.unwrap();
+        let got = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let g = got.clone();
+        let token = p.set_progress_hook(Some(Arc::new(move |pos, dur, done| g.lock().unwrap().push((pos, dur, done)))));
+        let base = format!("http://127.0.0.1:{}/progress", p.port());
+        let bad = reqwest::get(format!("{base}?t=otra&pos=1&dur=2")).await.unwrap().text().await.unwrap();
+        assert_eq!(bad, "no");
+        let ok = reqwest::get(format!("{base}?t={token}&pos=12.5&dur=1400&done=1")).await.unwrap().text().await.unwrap();
+        assert_eq!(ok, "ok");
+        p.clear_progress_hook("otra");
+        p.clear_progress_hook(&token);
+        assert_eq!(reqwest::get(format!("{base}?t={token}&pos=1&dur=2")).await.unwrap().text().await.unwrap(), "no");
+        assert_eq!(*got.lock().unwrap(), vec![(12.5, 1400.0, true)]);
+    }
+}
+
+fn rand_token() -> u128 {
+    use std::hash::{BuildHasher, Hasher};
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
+    let a = h.finish() as u128;
+    let mut h2 = std::collections::hash_map::RandomState::new().build_hasher();
+    h2.write_u64(a as u64);
+    (a << 64) | h2.finish() as u128
 }

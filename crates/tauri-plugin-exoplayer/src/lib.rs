@@ -28,6 +28,9 @@ pub struct PlayArgs {
     pub recap_end: f64,
     pub has_next: bool,
     pub has_prev: bool,
+    /// Puerto y clave del servidor local al que el reproductor avisa del progreso.
+    pub progress_port: u16,
+    pub progress_token: String,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, Default)]
