@@ -7,7 +7,8 @@
 //!
 //! - `fetch`: descarga una página (GET o POST) y la guarda en una variable.
 //! - `find`: busca una expresión regular y guarda los grupos en variables.
-//! - `decode`: transforma una variable (base64, rot13, invertir, JSON…).
+//! - `decode`: transforma una variable (base64, rot13, invertir, JSON, hex,
+//!   AES-CBC…).
 //! - `unpack`: desempaqueta scripts `eval(function(p,a,c,k,e,d)…)`.
 //! - `set`: compone una variable a partir de otras.
 //! - `try`: prueba varias alternativas y se queda con la primera que funciona.
@@ -82,6 +83,9 @@ pub enum Op {
         form: Option<HashMap<String, String>>,
         #[serde(default = "d_page")]
         into: String,
+        /// Cabeceras de la respuesta que se guardan como `{into}_h_<nombre>`.
+        #[serde(default)]
+        save_headers: Vec<String>,
     },
     Find {
         regex: String,
@@ -248,6 +252,36 @@ fn b64(s: &str) -> Result<String> {
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
+fn unhex(s: &str) -> Result<Vec<u8>> {
+    let s = s.trim();
+    if s.len() % 2 != 0 {
+        bail!("hexadecimal impar");
+    }
+    (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).context("hexadecimal inválido")).collect()
+}
+
+fn aes_cbc(encrypt: bool, key: &[u8], iv: &[u8], data: &[u8]) -> Result<Vec<u8>> {
+    use aes::cipher::{block_padding::Pkcs7, BlockDecryptMut, BlockEncryptMut, KeyIvInit};
+    if iv.len() != 16 {
+        bail!("el IV debe tener 16 bytes");
+    }
+    macro_rules! run {
+        ($aes:ty) => {{
+            if encrypt {
+                Ok(cbc::Encryptor::<$aes>::new_from_slices(key, iv).map_err(|e| anyhow!("{e}"))?.encrypt_padded_vec_mut::<Pkcs7>(data))
+            } else {
+                cbc::Decryptor::<$aes>::new_from_slices(key, iv).map_err(|e| anyhow!("{e}"))?.decrypt_padded_vec_mut::<Pkcs7>(data).map_err(|_| anyhow!("no se pudo descifrar"))
+            }
+        }};
+    }
+    match key.len() {
+        16 => run!(aes::Aes128),
+        24 => run!(aes::Aes192),
+        32 => run!(aes::Aes256),
+        n => bail!("clave AES de {n} bytes"),
+    }
+}
+
 /// Aplica un paso de `decode`.
 pub fn transform(v: &str, step: &str, vars: &Vars) -> Result<String> {
     let (name, arg) = step.split_once(':').map(|(a, b)| (a, Some(fill(b, vars)))).unwrap_or((step, None));
@@ -310,6 +344,33 @@ pub fn transform(v: &str, step: &str, vars: &Vars) -> Result<String> {
                 other => other.to_string(),
             }
         }
+        "hex" => v.bytes().map(|b| format!("{b:02x}")).collect(),
+        "unhex" => String::from_utf8_lossy(&unhex(v)?).into_owned(),
+        "take" => v.chars().take(arg.as_deref().unwrap_or("0").parse().context("take sin número")?).collect(),
+        // padend:32:0 → rellena por la derecha hasta 32 caracteres con «0».
+        "padend" => {
+            let a = arg.unwrap_or_default();
+            let (n, c) = a.split_once(':').unwrap_or((&a, " "));
+            let n: usize = n.parse().context("padend sin número")?;
+            let c = c.chars().next().unwrap_or(' ');
+            let mut s = v.to_string();
+            while s.chars().count() < n {
+                s.push(c);
+            }
+            s
+        }
+        // AES-128/256-CBC con PKCS7. Clave e IV en hexadecimal: aes_cbc_encrypt:CLAVE:IV
+        // (texto → hex) y aes_cbc_decrypt:CLAVE:IV (hex → texto).
+        "aes_cbc_encrypt" | "aes_cbc_decrypt" => {
+            let a = arg.unwrap_or_default();
+            let (k, iv) = a.split_once(':').ok_or_else(|| anyhow!("{name} necesita CLAVE:IV"))?;
+            let (k, iv) = (unhex(k)?, unhex(iv)?);
+            if name == "aes_cbc_encrypt" {
+                aes_cbc(true, &k, &iv, v.as_bytes())?.iter().map(|b| format!("{b:02x}")).collect()
+            } else {
+                String::from_utf8_lossy(&aes_cbc(false, &k, &iv, &unhex(v.trim())?)?).into_owned()
+            }
+        }
         other => bail!("paso de decodificación desconocido: {other}"),
     })
 }
@@ -318,7 +379,7 @@ fn run<'a>(client: &'a reqwest::Client, ops: &'a [Op], vars: &'a mut Vars) -> st
     Box::pin(async move {
         for op in ops {
             match op {
-                Op::Fetch { url, method, referer, headers, form, into } => {
+                Op::Fetch { url, method, referer, headers, form, into, save_headers } => {
                     let u = fill(url, vars);
                     if !u.starts_with("http") {
                         bail!("URL no válida para descargar: «{u}»");
@@ -341,6 +402,10 @@ fn run<'a>(client: &'a reqwest::Client, ops: &'a [Op], vars: &'a mut Vars) -> st
                     let final_url = resp.url().to_string();
                     let ctype = resp.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").to_lowercase();
                     vars.insert(format!("{into}_type"), ctype.clone());
+                    for h in save_headers {
+                        let v = resp.headers().get(h.as_str()).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+                        vars.insert(format!("{into}_h_{}", h.to_lowercase().replace('-', "_")), v);
+                    }
                     // Si ya es el vídeo, no se descarga.
                     let body = if ctype.starts_with("video/") || ctype.contains("octet-stream") { String::new() } else { resp.text().await.unwrap_or_default() };
                     if !status.is_success() {
@@ -349,6 +414,7 @@ fn run<'a>(client: &'a reqwest::Client, ops: &'a [Op], vars: &'a mut Vars) -> st
                     if into == "page" {
                         vars.insert("page_url".into(), final_url.clone());
                         vars.insert("origin".into(), origin_of(&final_url));
+                        vars.insert("host".into(), url::Url::parse(&final_url).ok().and_then(|u| u.host_str().map(str::to_string)).unwrap_or_default());
                     }
                     vars.insert(format!("{into}_url"), final_url);
                     vars.insert(into.clone(), body);
@@ -420,6 +486,7 @@ pub async fn extract(client: &reqwest::Client, def: &HostDef, url: &str, referer
     vars.insert("referer".into(), referer.to_string());
     vars.insert("page_url".into(), u.clone());
     vars.insert("origin".into(), origin_of(&u));
+    vars.insert("host".into(), url::Url::parse(&u).ok().and_then(|x| x.host_str().map(str::to_string)).unwrap_or_default());
     run(client, &def.steps, &mut vars).await.map_err(|e| anyhow!("{}: {e:#}", def.name))?;
     let video = fill(&def.result.url, &vars).replace("\\/", "/");
     let video = if video.starts_with("//") { format!("https:{video}") } else { video };
@@ -512,6 +579,12 @@ mod tests {
         assert_eq!(transform(r#"{"a":{"b":"x"}}"#, "json:/a/b", &v).unwrap(), "x");
         assert_eq!(transform("xyzabc", "substring:3", &v).unwrap(), "abc");
         assert_eq!(transform("/f/1", "replace:/f/=>/e/", &v).unwrap(), "/e/1");
+        assert_eq!(transform("ab", "hex", &v).unwrap(), "6162");
+        assert_eq!(transform("ab", "padend:4:0", &v).unwrap(), "ab00");
+        let k = "1d54a1d53c1d56e1d6811d53c1d6831d";
+        let iv = "000102030405060708090a0b0c0d0e0f";
+        let enc = transform("slug123", &format!("aes_cbc_encrypt:{k}:{iv}"), &v).unwrap();
+        assert_eq!(transform(&enc, &format!("aes_cbc_decrypt:{k}:{iv}"), &v).unwrap(), "slug123");
     }
 
     /// VOE: la cadena de decodificación actual (rot13, limpiar, base64, -3, invertir, base64, JSON).

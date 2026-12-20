@@ -1,6 +1,6 @@
 {
   "name": "VidHide",
-  "version": 2,
+  "version": 3,
   "domains": [
     "vidhide",
     "vidhidepro",
@@ -31,59 +31,169 @@
     },
     {
       "op": "try",
-      "optional": true,
       "alternatives": [
         [
           {
             "op": "unpack"
-          }
-        ]
-      ]
-    },
-    {
-      "op": "try",
-      "alternatives": [
-        [
+          },
           {
-            "op": "find",
-            "regex": "['\"]hls2['\"]\\s*:\\s*['\"](https?://[^'\"]+)['\"]",
-            "into": [
-              "video"
+            "op": "try",
+            "alternatives": [
+              [
+                {
+                  "op": "find",
+                  "regex": "['\"]hls2['\"]\\s*:\\s*['\"](https?://[^'\"]+)['\"]",
+                  "into": [
+                    "video"
+                  ]
+                }
+              ],
+              [
+                {
+                  "op": "find",
+                  "regex": "['\"]hls4['\"]\\s*:\\s*['\"]([^'\"]+)['\"]",
+                  "into": [
+                    "rel"
+                  ]
+                },
+                {
+                  "op": "decode",
+                  "var": "rel",
+                  "steps": [
+                    "absolute"
+                  ],
+                  "into": "video"
+                }
+              ],
+              [
+                {
+                  "op": "find",
+                  "regex": "\"((?:https?:/)?/[^\"]*m3u8[^\"]*)\"",
+                  "into": [
+                    "rel"
+                  ]
+                },
+                {
+                  "op": "decode",
+                  "var": "rel",
+                  "steps": [
+                    "absolute"
+                  ],
+                  "into": "video"
+                }
+              ]
             ]
           }
         ],
         [
           {
             "op": "find",
-            "regex": "['\"]hls4['\"]\\s*:\\s*['\"]([^'\"]+)['\"]",
+            "regex": "/([^/?#]+)/?(?:[?#].*)?$",
+            "from": "page_url",
             "into": [
-              "rel"
+              "slug"
             ]
           },
           {
+            "op": "set",
+            "var": "hosthex",
+            "value": "{host}"
+          },
+          {
             "op": "decode",
-            "var": "rel",
+            "var": "hosthex",
             "steps": [
-              "absolute"
-            ],
-            "into": "video"
-          }
-        ],
-        [
-          {
-            "op": "find",
-            "regex": "file\\s*:\\s*['\"](https?://[^'\"]+\\.m3u8[^'\"]*)['\"]",
-            "into": [
-              "video"
+              "hex"
             ]
-          }
-        ],
-        [
+          },
           {
-            "op": "find",
-            "regex": "(https?://[^\"'\\s<>]+?\\.m3u8[^\"'\\s<>]*)",
-            "into": [
-              "video"
+            "op": "set",
+            "var": "iv",
+            "value": "1f5101f5dd1f5111f6aa1f6e126a1{hosthex}"
+          },
+          {
+            "op": "decode",
+            "var": "iv",
+            "steps": [
+              "take:32",
+              "padend:32:0"
+            ]
+          },
+          {
+            "op": "set",
+            "var": "token",
+            "value": "{slug}"
+          },
+          {
+            "op": "decode",
+            "var": "token",
+            "steps": [
+              "aes_cbc_encrypt:1d54a1d53c1d56e1d6811d53c1d6831d:{iv}"
+            ]
+          },
+          {
+            "op": "fetch",
+            "url": "{origin}/api/stream/tracking?c={token}&transport=body",
+            "referer": "{page_url}",
+            "headers": {
+              "Accept": "application/json, text/plain, */*"
+            },
+            "into": "trk",
+            "save_headers": [
+              "x-tracking"
+            ]
+          },
+          {
+            "op": "set",
+            "var": "stream",
+            "value": "{trk_h_x_tracking}"
+          },
+          {
+            "op": "decode",
+            "var": "stream",
+            "steps": [
+              "aes_cbc_decrypt:1d54a1d53c1d56e1d6811d53c1d6831d:{iv}"
+            ]
+          },
+          {
+            "op": "try",
+            "alternatives": [
+              [
+                {
+                  "op": "decode",
+                  "var": "stream",
+                  "steps": [
+                    "json:/stream/hls"
+                  ],
+                  "into": "video"
+                },
+                {
+                  "op": "find",
+                  "regex": "^(https?://.+)$",
+                  "from": "video",
+                  "into": [
+                    "video"
+                  ]
+                }
+              ],
+              [
+                {
+                  "op": "decode",
+                  "var": "stream",
+                  "steps": [
+                    "json:/stream/direct"
+                  ],
+                  "into": "video"
+                },
+                {
+                  "op": "find",
+                  "regex": "^(https?://.+)$",
+                  "from": "video",
+                  "into": [
+                    "video"
+                  ]
+                }
+              ]
             ]
           }
         ]
@@ -92,7 +202,6 @@
   ],
   "result": {
     "url": "{video}",
-    "kind": "hls",
     "referer": "{origin}/"
   }
 }
