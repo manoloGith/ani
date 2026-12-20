@@ -1362,7 +1362,8 @@ const player = {
         $('#p-title').textContent = this.card.title;
       }
       this.skipPromise = this.loadSkip(slug, ep, session);
-      this.servers = this.info.servers;
+      // Filemoon no se puede reproducir: ni se lista ni se prueba.
+      this.servers = this.info.servers.filter((x) => !/filemoon|moonplayer|bysekoze/i.test(`${x.name} ${x.url}`));
       this.log(`${this.servers.length} servidor(es): ${this.servers.map((x) => x.name).join(', ')}`);
       $('#p-next').disabled = !this.info.has_next;
       $('#p-prev').disabled = !this.info.has_prev;
@@ -1399,7 +1400,7 @@ const player = {
    */
   async tryServers(from, session, single = false) {
     const embeds = [];
-    const list = single ? [this.servers[from]] : this.servers.slice(from);
+    const list = (single ? [this.servers[from]] : this.servers.slice(from)).filter(Boolean);
     const label = (s) => `${s.name}${s.lang ? ` (${s.lang})` : ''}`;
     if (!list.length) {
       this.log('Este episodio no tiene servidores.', 'err');

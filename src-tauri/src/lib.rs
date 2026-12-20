@@ -87,6 +87,8 @@ impl Core {
     async fn write_scraper_files(&self) {
         let dir = self.hosts_dir();
         let _ = tokio::fs::create_dir_all(&dir).await;
+        // Retirados (Filemoon se salta en el reproductor).
+        let _ = tokio::fs::remove_file(dir.join("filemoon.json")).await;
         let older = |text: Option<String>, ver: u32| -> bool {
             text.and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|v| v.get("version").and_then(Value::as_u64)).map(|v| (v as u32) < ver).unwrap_or(true)
         };

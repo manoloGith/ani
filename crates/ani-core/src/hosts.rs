@@ -33,7 +33,6 @@ pub const EMBEDDED: &[(&str, &str)] = &[
     ("jkanime", include_str!("../../../scraper/hosts/jkanime.json")),
     ("voe", include_str!("../../../scraper/hosts/voe.json")),
     ("streamwish", include_str!("../../../scraper/hosts/streamwish.json")),
-    ("filemoon", include_str!("../../../scraper/hosts/filemoon.json")),
     ("vidhide", include_str!("../../../scraper/hosts/vidhide.json")),
     ("mp4upload", include_str!("../../../scraper/hosts/mp4upload.json")),
     ("streamtape", include_str!("../../../scraper/hosts/streamtape.json")),

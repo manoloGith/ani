@@ -1,6 +1,7 @@
 //! Saltar opening, ending y resumen con [AniSkip](https://aniskip.com), base de
 //! datos colaborativa de anime indexada por id de MyAnimeList. El id de MAL se
-//! busca por el título (romaji, como en jkanime) con [Jikan](https://jikan.moe).
+//! busca por el título (romaji, como en jkanime) con [Jikan](https://jikan.moe)
+//! o, si no responde, con [AniList](https://anilist.co).
 
 use anyhow::{Context, Result};
 use serde_json::Value;
@@ -36,18 +37,71 @@ pub fn pick_mal(v: &Value, title: &str, slug: &str) -> Option<u64> {
         .and_then(|it| it.get("mal_id").and_then(Value::as_u64))
 }
 
-/// Id de MyAnimeList de un anime por su título.
+/// Id de MyAnimeList de un anime por su título: Jikan y, si no responde o no
+/// lo encuentra, AniList.
 pub async fn mal_id(client: &reqwest::Client, title: &str, slug: &str) -> Result<Option<u64>> {
+    let jikan = async {
+        let v: Value = client
+            .get(format!("{JIKAN}/anime"))
+            .query(&[("q", title), ("limit", "8")])
+            .timeout(std::time::Duration::from_secs(8))
+            .send()
+            .await
+            .context("Jikan no responde")?
+            .error_for_status()?
+            .json()
+            .await?;
+        anyhow::Ok(pick_mal(&v, title, slug))
+    };
+    let jikan_err = match jikan.await {
+        Ok(Some(id)) => return Ok(Some(id)),
+        Ok(None) => None,
+        Err(e) => Some(e),
+    };
+    match anilist_mal_id(client, title, slug).await {
+        Ok(Some(id)) => Ok(Some(id)),
+        Ok(None) => Ok(None),
+        Err(e) => match jikan_err {
+            Some(j) => Err(anyhow::anyhow!("{j:#} · AniList: {e:#}")),
+            None => Ok(None),
+        },
+    }
+}
+
+pub const ANILIST: &str = "https://graphql.anilist.co";
+
+/// Respuesta de AniList → id de MAL (título exacto si lo hay, si no el primero).
+pub fn pick_anilist(v: &Value, title: &str, slug: &str) -> Option<u64> {
+    let items = v.pointer("/data/Page/media")?.as_array()?;
+    let want = [norm(title), norm(&slug.replace('-', " "))];
+    let titles = |it: &Value| -> Vec<String> {
+        let mut t: Vec<String> = ["romaji", "english", "native"].iter().filter_map(|k| it.pointer(&format!("/title/{k}")).and_then(Value::as_str)).map(norm).collect();
+        if let Some(a) = it.get("synonyms").and_then(Value::as_array) {
+            t.extend(a.iter().filter_map(Value::as_str).map(norm));
+        }
+        t
+    };
+    let with_id: Vec<&Value> = items.iter().filter(|i| i.get("idMal").and_then(Value::as_u64).is_some()).collect();
+    with_id
+        .iter()
+        .find(|it| titles(it).iter().any(|t| !t.is_empty() && want.contains(t)))
+        .or_else(|| with_id.first())
+        .and_then(|it| it.get("idMal").and_then(Value::as_u64))
+}
+
+async fn anilist_mal_id(client: &reqwest::Client, title: &str, slug: &str) -> Result<Option<u64>> {
+    let q = "query($s:String){Page(perPage:8){media(search:$s,type:ANIME){idMal title{romaji english native} synonyms}}}";
     let v: Value = client
-        .get(format!("{JIKAN}/anime"))
-        .query(&[("q", title), ("limit", "8")])
+        .post(ANILIST)
+        .json(&serde_json::json!({ "query": q, "variables": { "s": title } }))
+        .timeout(std::time::Duration::from_secs(10))
         .send()
         .await
-        .context("no se pudo contactar con Jikan (MyAnimeList)")?
+        .context("AniList no responde")?
         .error_for_status()?
         .json()
         .await?;
-    Ok(pick_mal(&v, title, slug))
+    Ok(pick_anilist(&v, title, slug))
 }
 
 pub fn parse(v: &Value) -> Segments {
@@ -94,6 +148,15 @@ mod tests {
         assert_eq!(s.intro, Some(Segment { start: 85.2, end: 175.0 }));
         assert_eq!(s.outro, Some(Segment { start: 1300.0, end: 1390.0 }));
         assert!(s.recap.is_none());
+    }
+
+    #[test]
+    fn picks_anilist() {
+        let v = json!({ "data": { "Page": { "media": [
+            { "idMal": null, "title": { "romaji": "Sozai Saishuka no Isekai Ryokouki" } },
+            { "idMal": 59999, "title": { "romaji": "Sozai Saishuka no Isekai Ryokouki", "english": "A Gatherer's Adventure in Isekai" }, "synonyms": [] }
+        ] } } });
+        assert_eq!(pick_anilist(&v, "Sozai Saishuka no Isekai Ryokouki", "sozai-saishuka-no-isekai-ryokouki"), Some(59999));
     }
 
     #[test]

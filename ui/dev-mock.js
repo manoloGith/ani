@@ -32,7 +32,7 @@
       featured: all.slice(8, 18), airing: all.slice(2, 14), popular: all.slice(5, 20).reverse(), upcoming: all.slice(12, 20).map((c) => ({ ...c, status: 'Por estrenar' })), errors: [],
     }),
     home_local: () => ({ continue_watching: cont(), started: cont().slice(0, 1), my_list: store.list }),
-    trakt_sync_list: () => 0, hosts_list: () => ['jkanime','VOE','Streamwish','Filemoon','VidHide','Mp4upload','Streamtape','Doodstream','Mixdrop','Ok.ru','Mediafire'].map((name, i) => ({ name, version: i === 0 ? 2 : 1, updated: i === 0 })), trakt_sync_started: () => null,
+    trakt_sync_list: () => 0, hosts_list: () => ['jkanime','VOE','Streamwish','VidHide','Mp4upload','Streamtape','Doodstream','Mixdrop','Ok.ru','Mediafire'].map((name, i) => ({ name, version: i === 0 ? 2 : 1, updated: i === 0 })), trakt_sync_started: () => null,
     directory: ({ page }) => ({ items: all.map((c, i) => ({ ...c, slug: c.slug + (page > 1 ? '-' + page : ''), image: poster(c.title, i + page) })), has_next: page < 3 }),
     search: ({ query }) => ({ items: all.filter((c) => c.title.toLowerCase().includes(query.toLowerCase())), has_next: false }),
     anime: ({ slug: s }) => {

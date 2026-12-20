@@ -160,7 +160,14 @@ pub async fn native(client: &reqwest::Client, url: &str, referer: &str, cfg: &Re
             Err(e) => {
                 tracing::info!("scraper {} falló: {e:#}", def.name);
                 let fallback = if l.contains("ok.ru") { okru(client, url).await } else { generic(client, url, referer).await };
-                return fallback.map_err(|e2| anyhow!("{e:#} · genérico: {e2:#}"));
+                // El genérico también se comprueba, y el registro muestra por qué falló el scraper.
+                return match fallback {
+                    Ok(s) => match crate::hosts::probe(client, &s).await {
+                        Ok(()) => Ok(Stream { via: format!("genérico (el scraper {} falló: {e:#})", def.name), ..s }),
+                        Err(e2) => Err(anyhow!("{e:#} · genérico: el enlace no sirve: {e2:#}")),
+                    },
+                    Err(e2) => Err(anyhow!("{e:#} · genérico: {e2:#}")),
+                };
             }
         }
     }
