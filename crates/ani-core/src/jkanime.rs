@@ -277,6 +277,24 @@ fn path_segments(href: &str) -> Vec<&str> {
     path.split(['?', '#']).next().unwrap_or("").split('/').filter(|s| !s.is_empty()).collect()
 }
 
+/// «Hoy» → 0, «Ayer» → 1, «Viernes 18» → días desde el último día 18.
+fn days_ago(text: &str, today: chrono::NaiveDate) -> Option<u32> {
+    use chrono::Datelike;
+    static RE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)\b(hoy|ayer|(?:lunes|martes|mi[ée]rcoles|jueves|viernes|s[áa]bado|domingo)\s+(\d{1,2}))\b").unwrap()
+    });
+    let c = RE.captures(text)?;
+    let w = c.get(1)?.as_str().to_lowercase();
+    if w == "hoy" {
+        return Some(0);
+    }
+    if w == "ayer" {
+        return Some(1);
+    }
+    let day: u32 = c.get(2)?.as_str().parse().ok()?;
+    (0..62u32).find(|&d| (today - chrono::Duration::days(d as i64)).day() == day)
+}
+
 fn text_of(e: ElementRef) -> String {
     e.text().collect::<Vec<_>>().join(" ").split_whitespace().collect::<Vec<_>>().join(" ")
 }
@@ -503,10 +521,20 @@ impl Parser {
             .collect()
     }
 
+    /// Últimos episodios, del más reciente al más antiguo (máx. 40).
+    ///
+    /// La portada tiene arriba un carrusel con episodios de días anteriores y
+    /// después «Programación» (pestañas Animes, Donghuas, OVAs) con la fecha de
+    /// cada episodio («Hoy», «Ayer», «Viernes 18»…). Se ordena por esa fecha;
+    /// los enlaces sin fecha (carrusel) van al final y los repetidos se juntan.
     pub fn parse_latest_episodes(&self, html: &str) -> Vec<AnimeCard> {
+        self.parse_latest_episodes_at(html, chrono::Local::now().date_naive())
+    }
+
+    pub fn parse_latest_episodes_at(&self, html: &str, today: chrono::NaiveDate) -> Vec<AnimeCard> {
         let doc = Html::parse_document(html);
-        let mut out: Vec<AnimeCard> = Vec::new();
-        let mut seen = HashSet::new();
+        // (días hacia atrás o None, orden en la página, ficha)
+        let mut out: Vec<(Option<u32>, usize, AnimeCard)> = Vec::new();
         for a in doc.select(&SEL_A) {
             let href = a.value().attr("href").unwrap_or_default();
             if self.is_foreign(href) {
@@ -518,7 +546,11 @@ impl Parser {
             }
             let Ok(ep) = segs[1].parse::<u32>() else { continue };
             let slug = segs[0].to_string();
-            if !seen.insert((slug.clone(), ep)) {
+            let days = days_ago(&text_of(a), today).or_else(|| a.parent().and_then(ElementRef::wrap).and_then(|p| days_ago(&text_of(p), today)));
+            if let Some(i) = out.iter().position(|(_, _, c)| c.slug == slug && c.episode == Some(ep)) {
+                if out[i].0.is_none() && days.is_some() {
+                    out[i].0 = days;
+                }
                 continue;
             }
             let image = find_image_near(a, 2).map(|i| absolutize(&i, self.base()));
@@ -526,9 +558,13 @@ impl Parser {
             if let Some(i) = title.to_lowercase().find(" episodio") {
                 title.truncate(i);
             }
-            out.push(AnimeCard { slug, title: html_unescape(title.trim()), image, episode: Some(ep), ..Default::default() });
+            let n = out.len();
+            out.push((days, n, AnimeCard { slug, title: html_unescape(title.trim()), image, episode: Some(ep), ..Default::default() }));
         }
-        out
+        if out.iter().any(|(d, _, _)| d.is_some()) {
+            out.sort_by_key(|(d, i, _)| (d.unwrap_or(u32::MAX), *i));
+        }
+        out.into_iter().map(|(_, _, c)| c).take(40).collect()
     }
 
     pub fn parse_details(&self, html: &str, slug: &str) -> AnimeDetails {
@@ -774,6 +810,21 @@ mod tests {
         let c = p().generic_anime_cards(&doc);
         assert_eq!(c.len(), 1);
         assert_eq!(c[0].title, "Bleach");
+    }
+
+    #[test]
+    fn latest_sorted_by_date() {
+        let html = r#"<div class="hero"><a href="/viejo/3">Ver ahora</a><a href="/kanata-kara/12">Ver ahora</a></div>
+        <h4>Programación</h4>
+        <div id="animes"><a href="https://jkanime.net/kanata-kara/12/"><h5>Kanata kara</h5> Ep 12 Hoy</a>
+        <a href="https://jkanime.net/tank-chair/12/"><h5>Tank Chair</h5> Ep 12 Ayer</a>
+        <a href="https://jkanime.net/ao/11/"><h5>Ao</h5> Ep 11 Viernes 18</a></div>
+        <div id="donghuas"><a href="https://jkanime.net/dong/50/"><h5>Dong</h5> Ep 50 Hoy</a></div>"#;
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 20).unwrap();
+        let l = p().parse_latest_episodes_at(html, today);
+        let order: Vec<&str> = l.iter().map(|c| c.slug.as_str()).collect();
+        assert_eq!(order, ["kanata-kara", "dong", "tank-chair", "ao", "viejo"]);
+        assert_eq!(days_ago("Ep 11 Viernes 18", today), Some(2));
     }
 
     #[test]
