@@ -121,6 +121,9 @@ pub struct Data {
     pub last_scraper_check: i64,
     /// Carátula conocida de cada anime (slug → URL), para "Últimos episodios".
     pub covers: HashMap<String, String>,
+    /// Ids de Trakt de cada lista tras la última sincronización (para saber
+    /// si algo se añadió o se quitó en la app o en Trakt).
+    pub trakt_synced: HashMap<String, Vec<u64>>,
 }
 
 /// Elemento de "Seguir viendo".
@@ -176,6 +179,7 @@ impl Store {
         field!(last_ytdlp_update);
         field!(last_scraper_check);
         field!(covers);
+        field!(trakt_synced);
         if let Some(serde_json::Value::Object(prog)) = map.get("progress") {
             for (k, v) in prog {
                 if let Ok(p) = serde_json::from_value::<AnimeProgress>(v.clone()) {

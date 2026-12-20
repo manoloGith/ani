@@ -54,6 +54,8 @@ pub struct Core {
     skip_cache: Mutex<HashMap<String, Value>>,
     /// Últimos episodios de la portada (para saber qué episodios ya se han publicado).
     latest_cache: Mutex<Vec<AnimeCard>>,
+    /// Evita dos sincronizaciones de listas con Trakt a la vez.
+    sync_lock: Mutex<()>,
     /// Página de configuración desde el móvil (si está abierta) y nº de guardados.
     setup: Mutex<Option<SetupServer>>,
     setup_saves: Arc<std::sync::atomic::AtomicU32>,
@@ -305,34 +307,141 @@ impl Core {
         Ok(became)
     }
 
-    /// Deja la lista «Ani · Has empezado» de Trakt igual que la fila de la app:
-    /// series con algún episodio visto o empezado que no están en Mi lista.
-    async fn sync_started_list(&self, t: &Trakt, tok: &str) -> anyhow::Result<()> {
-        let (progress, list) = self.store.read(|d| (d.progress.clone(), d.my_list.clone()));
-        let mut want: Vec<TraktLink> = Vec::new();
-        for p in progress.values() {
-            if list.iter().any(|c| c.slug == p.card.slug) {
+    /// Sincroniza en los dos sentidos las listas «Mi lista» y «Has empezado»
+    /// con sus listas privadas de Trakt. Devuelve cuántos cambios hubo en la app.
+    async fn sync_lists(self: &Arc<Self>) -> anyhow::Result<u32> {
+        if self.store.read(|d| d.trakt_tokens.is_none()) {
+            return Ok(0);
+        }
+        let _g = self.sync_lock.lock().await;
+        let (t, tok) = self.trakt_auth().await?;
+        let mut n = self.sync_list(&t, &tok, true).await?;
+        n += self.sync_list(&t, &tok, false).await?;
+        Ok(n)
+    }
+
+    /// Series de la app de una de las dos listas: id de Trakt → ficha.
+    async fn local_list(&self, mine: bool) -> HashMap<u64, (AnimeCard, TraktLink)> {
+        let cards: Vec<AnimeCard> = if mine {
+            self.store.read(|d| d.my_list.clone())
+        } else {
+            let latest = self.latest_cache.lock().await.clone();
+            let mut v: Vec<AnimeCard> = Vec::new();
+            for it in self.split_continue(&latest).1 {
+                if !v.iter().any(|c| c.slug == it.card.slug) {
+                    v.push(it.card);
+                }
+            }
+            v
+        };
+        let mut out = HashMap::new();
+        for c in cards {
+            if let Some(l) = self.link_for_card(&c).await.filter(|l| l.trakt_id > 0) {
+                out.entry(l.trakt_id).or_insert((c, l));
+            }
+        }
+        out
+    }
+
+    /// Ficha de jkanime para una serie de Trakt: la ya vinculada o la primera
+    /// que encuentre el buscador (y queda vinculada).
+    async fn card_for_trakt(&self, it: &trakt::SearchItem) -> Option<AnimeCard> {
+        let links = self.store.read(|d| d.trakt_links.clone());
+        if let Some((slug, _)) = links.iter().find(|(_, l)| l.trakt_id == it.trakt_id) {
+            let known = self.store.read(|d| {
+                d.my_list.iter().find(|c| &c.slug == slug).cloned().or_else(|| d.progress.get(slug).map(|p| p.card.clone()))
+            });
+            let cover = self.store.read(|d| d.covers.get(slug).cloned());
+            return Some(known.unwrap_or_else(|| AnimeCard { slug: slug.clone(), title: it.title.clone(), image: cover, ..Default::default() }));
+        }
+        let jk = self.jk.read().await.clone();
+        let found = jk.search(&meta::base_title(&it.title), 1).await.ok()?.items.into_iter().next()?;
+        let link = TraktLink {
+            kind: it.kind,
+            trakt_id: it.trakt_id,
+            trakt_slug: it.slug.clone(),
+            title: it.title.clone(),
+            year: it.year,
+            season: meta::guess_season(&found.title),
+            episode_offset: 0,
+            tmdb: it.tmdb,
+            imdb: it.imdb.clone(),
+            absolute: false,
+            auto: true,
+        };
+        let _ = self.store.write(|d| {
+            d.trakt_links.insert(found.slug.clone(), link);
+        });
+        self.remember_covers(std::slice::from_ref(&found));
+        Some(AnimeCard { episode: None, ..found })
+    }
+
+    async fn sync_list(self: &Arc<Self>, t: &Trakt, tok: &str, mine: bool) -> anyhow::Result<u32> {
+        let (name, desc) = if mine { (Trakt::LIST_NAME, "Series de «Mi lista» en Ani") } else { (Trakt::STARTED_LIST, "Series empezadas en Ani que no están en «Mi lista»") };
+        let list = t.list_id(tok, name, desc).await?;
+        let remote = t.list_items(tok, list).await?;
+        let local = self.local_list(mine).await;
+        let prev: Vec<u64> = self.store.read(|d| d.trakt_synced.get(name).cloned().unwrap_or_default());
+        let mut changes = 0u32;
+        let (mut up, mut down): (Vec<TraktLink>, Vec<TraktLink>) = (Vec::new(), Vec::new());
+        // Sólo en Trakt: o se quitó en la app (se quita allí) o se añadió en Trakt (se trae).
+        for it in remote.iter().filter(|i| !local.contains_key(&i.trakt_id)) {
+            if prev.contains(&it.trakt_id) {
+                down.push(TraktLink { kind: it.kind, trakt_id: it.trakt_id, trakt_slug: None, title: it.title.clone(), year: None, season: 1, episode_offset: 0, tmdb: None, imdb: None, absolute: false, auto: true });
                 continue;
             }
-            if let Some(l) = self.link_for_card(&p.card).await.filter(|l| l.trakt_id > 0) {
-                if !want.iter().any(|w| w.trakt_id == l.trakt_id) {
-                    want.push(l);
+            let Some(card) = self.card_for_trakt(it).await else { continue };
+            if mine {
+                if !self.store.read(|d| d.my_list.iter().any(|c| c.slug == card.slug)) && self.store.toggle_my_list(&card)? {
+                    changes += 1;
+                }
+            } else if !self.store.read(|d| d.my_list.iter().any(|c| c.slug == card.slug)) {
+                // Se traen de Trakt los episodios vistos para que aparezca en la fila.
+                if let Some(link) = self.link_for(&card.slug) {
+                    let seasons = if link.absolute { self.seasons_for(&link).await } else { vec![] };
+                    let eps: Vec<u32> = t
+                        .watched_episodes(tok, &link)
+                        .await
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter_map(|(s, n)| if link.kind == MediaKind::Movie { Some(1) } else { meta::unmap_episode(&link, &seasons, s, n) })
+                        .collect();
+                    if !eps.is_empty() {
+                        self.store.set_watched(&card, &eps, true)?;
+                        changes += 1;
+                    }
                 }
             }
         }
-        let id = t.list_id(tok, Trakt::STARTED_LIST, "Series empezadas en Ani que no están en «Mi lista»").await?;
-        let have = t.list_item_ids(tok, id).await?;
-        let add: Vec<&TraktLink> = want.iter().filter(|l| !have.contains(&l.trakt_id)).collect();
-        t.list_set(tok, id, &add, true).await?;
-        // Las que ya no tocan (añadidas a Mi lista o quitadas de Seguir viendo) se quitan.
-        let links = self.store.read(|d| d.trakt_links.clone());
-        let stale: Vec<TraktLink> = have
-            .iter()
-            .filter(|h| !want.iter().any(|w| w.trakt_id == **h))
-            .filter_map(|h| links.values().find(|l| l.trakt_id == *h).cloned())
-            .collect();
-        t.list_set(tok, id, &stale.iter().collect::<Vec<_>>(), false).await?;
-        Ok(())
+        // Sólo en la app: o se quitó en Trakt (se quita aquí) o es nueva (se sube).
+        for (id, (card, link)) in &local {
+            if remote.iter().any(|i| i.trakt_id == *id) {
+                continue;
+            }
+            if prev.contains(id) {
+                if mine {
+                    if self.store.read(|d| d.my_list.iter().any(|c| c.slug == card.slug)) {
+                        self.store.toggle_my_list(card)?;
+                    }
+                } else {
+                    self.store.remove_progress(&card.slug)?;
+                }
+                changes += 1;
+            } else {
+                up.push(link.clone());
+            }
+        }
+        t.list_set(tok, list, &up.iter().collect::<Vec<_>>(), true).await?;
+        t.list_set(tok, list, &down.iter().collect::<Vec<_>>(), false).await?;
+        // Lo que queda en las dos partes es la referencia para la próxima vez.
+        let now: Vec<u64> = self.local_list(mine).await.into_keys().collect();
+        self.store.write(|d| {
+            d.trakt_synced.insert(name.to_string(), now);
+        })?;
+        if changes > 0 {
+            tracing::info!("lista «{name}» de Trakt: {changes} cambios en la app");
+        }
+        Ok(changes)
     }
 
     /// Vínculo de la ficha; si no lo hay y la cuenta de Trakt está conectada,
@@ -913,60 +1022,24 @@ async fn toggle_my_list(st: AppState<'_>, card: AnimeCard) -> Res<bool> {
     if st.store.read(|d| d.trakt_tokens.is_some()) {
         let core = st.inner().clone();
         tokio::spawn(async move {
-            let Some(link) = core.link_for_card(&card).await else { return };
-            if let Ok((t, tok)) = core.trakt_auth().await {
-                if let Err(e) = t.set_watchlist(&tok, &link, on).await {
-                    tracing::warn!("Mi lista en Trakt: {e:#}");
-                }
-                if let Err(e) = core.sync_started_list(&t, &tok).await {
-                    tracing::warn!("lista «Has empezado» de Trakt: {e:#}");
-                }
+            if let Err(e) = core.sync_lists().await {
+                tracing::warn!("listas de Trakt: {e:#}");
             }
         });
     }
     Ok(on)
 }
 
-/// Trae a Mi lista lo que haya en la watchlist de Trakt (sólo series ya
-/// vinculadas con una entrada de jkanime) y sube lo que falte allí.
+/// Sincroniza «Mi lista» y «Has empezado» con Trakt (al abrir la app).
 #[tauri::command]
 async fn trakt_sync_list(st: AppState<'_>) -> Res<u32> {
-    if st.store.read(|d| d.trakt_tokens.is_none()) {
-        return Ok(0);
-    }
-    let (t, tok) = st.trakt_auth().await.map_err(|e| format!("{e:#}"))?;
-    let ids = t.watchlist_ids(&tok).await.map_err(|e| format!("{e:#}"))?;
-    let (links, list, progress, covers) = st.store.read(|d| (d.trakt_links.clone(), d.my_list.clone(), d.progress.clone(), d.covers.clone()));
-    let mut added = 0u32;
-    for (slug, l) in &links {
-        if l.trakt_id == 0 || !ids.contains(&l.trakt_id) || list.iter().any(|c| &c.slug == slug) {
-            continue;
-        }
-        let card = progress.get(slug).map(|p| p.card.clone()).unwrap_or_else(|| AnimeCard { slug: slug.clone(), title: l.title.clone(), image: covers.get(slug).cloned(), ..Default::default() });
-        if st.store.toggle_my_list(&card).map_err(e2s)? {
-            added += 1;
-        }
-    }
-    for c in &list {
-        let l = match links.get(&c.slug) { Some(l) => Some(l.clone()), None => st.link_for_card(c).await };
-        if let Some(l) = l.filter(|l| l.trakt_id > 0 && !ids.contains(&l.trakt_id)) {
-            let _ = t.set_watchlist(&tok, &l, true).await;
-        }
-    }
-    if let Err(e) = st.sync_started_list(&t, &tok).await {
-        tracing::warn!("lista «Has empezado» de Trakt: {e:#}");
-    }
-    Ok(added)
+    st.inner().sync_lists().await.map_err(|e| format!("{e:#}"))
 }
 
-/// Actualiza la lista «Ani · Has empezado» de Trakt (tras ver algo).
+/// Igual que `trakt_sync_list`, tras ver algo (cambia «Has empezado»).
 #[tauri::command]
 async fn trakt_sync_started(st: AppState<'_>) -> Res<()> {
-    if st.store.read(|d| d.trakt_tokens.is_none()) {
-        return Ok(());
-    }
-    let (t, tok) = st.trakt_auth().await.map_err(|e| format!("{e:#}"))?;
-    st.sync_started_list(&t, &tok).await.map_err(|e| format!("{e:#}"))
+    st.inner().sync_lists().await.map(|_| ()).map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]
@@ -1533,6 +1606,7 @@ pub fn run() {
                 eps_cache: Mutex::new(HashMap::new()),
                 skip_cache: Mutex::new(HashMap::new()),
                 latest_cache: Mutex::new(Vec::new()),
+                sync_lock: Mutex::new(()),
                 setup: Mutex::new(None),
                 setup_saves: Arc::new(std::sync::atomic::AtomicU32::new(0)),
                 http,

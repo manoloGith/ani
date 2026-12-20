@@ -267,20 +267,9 @@ impl Trakt {
             .await?;
         let mut out = Vec::new();
         for item in v.as_array().cloned().unwrap_or_default() {
-            let t = item.get("type").and_then(Value::as_str).unwrap_or("show");
-            let (kind, key) = if t == "movie" { (MediaKind::Movie, "movie") } else { (MediaKind::Show, "show") };
-            let Some(m) = item.get(key) else { continue };
-            let Some(id) = m.pointer("/ids/trakt").and_then(Value::as_u64) else { continue };
-            out.push(SearchItem {
-                kind,
-                trakt_id: id,
-                slug: m.pointer("/ids/slug").and_then(Value::as_str).map(str::to_string),
-                title: m.get("title").and_then(Value::as_str).unwrap_or("").to_string(),
-                year: m.get("year").and_then(Value::as_u64).map(|y| y as u32),
-                overview: m.get("overview").and_then(Value::as_str).map(str::to_string),
-                tmdb: m.pointer("/ids/tmdb").and_then(Value::as_u64),
-                imdb: m.pointer("/ids/imdb").and_then(Value::as_str).map(str::to_string),
-            });
+            if let Some(it) = Self::media_item(&item) {
+                out.push(it);
+            }
         }
         Ok(out)
     }
@@ -345,31 +334,22 @@ impl Trakt {
         Ok(())
     }
 
-    fn watchlist_body(link: &TraktLink) -> Value {
-        match link.kind {
-            MediaKind::Movie => json!({ "movies": [{ "ids": { "trakt": link.trakt_id } }] }),
-            MediaKind::Show => json!({ "shows": [{ "ids": { "trakt": link.trakt_id } }] }),
-        }
-    }
-
-    /// Nombre de la lista personal de Trakt donde se guarda Mi lista. No se usa
-    /// la watchlist porque Trakt quita de ella las series en cuanto empiezas a verlas.
-    pub const LIST_NAME: &'static str = "Ani · Mi lista";
-    /// Lista personal con las series empezadas que no están en Mi lista.
-    pub const STARTED_LIST: &'static str = "Ani · Has empezado";
-
-    async fn my_list_id(&self, token: &str) -> Result<u64> {
-        self.list_id(token, Self::LIST_NAME, "Series de «Mi lista» en Ani").await
-    }
+    /// Listas personales (privadas) de Trakt que reflejan las filas de la app.
+    /// No se usa la watchlist porque Trakt quita de ella las series al empezarlas.
+    pub const LIST_NAME: &'static str = "Mi lista";
+    pub const STARTED_LIST: &'static str = "Has empezado";
 
     /// Id de una lista personal por su nombre (la crea, privada, si no existe).
+    /// Una lista con el nombre antiguo («Ani · …») se renombra.
     pub async fn list_id(&self, token: &str, name: &str, description: &str) -> Result<u64> {
         let v = self.send_json(self.req(reqwest::Method::GET, "/users/me/lists", Some(token))).await?;
-        if let Some(id) = v
-            .as_array()
-            .and_then(|a| a.iter().find(|l| l["name"].as_str() == Some(name)))
-            .and_then(|l| l.pointer("/ids/trakt").and_then(Value::as_u64))
-        {
+        let lists = v.as_array().cloned().unwrap_or_default();
+        let id_of = |n: &str| lists.iter().find(|l| l["name"].as_str() == Some(n)).and_then(|l| l.pointer("/ids/trakt").and_then(Value::as_u64));
+        if let Some(id) = id_of(name) {
+            return Ok(id);
+        }
+        if let Some(id) = id_of(&format!("Ani · {name}")) {
+            let _ = self.send_json(self.req(reqwest::Method::PUT, &format!("/users/me/lists/{id}"), Some(token)).json(&json!({ "name": name }))).await;
             return Ok(id);
         }
         let body = json!({ "name": name, "description": description, "privacy": "private", "display_numbers": false, "allow_comments": false });
@@ -377,32 +357,31 @@ impl Trakt {
         v.pointer("/ids/trakt").and_then(Value::as_u64).ok_or_else(|| anyhow!("Trakt no devolvió la lista creada"))
     }
 
-    /// Añade o quita la serie/película de la lista «Ani · Mi lista» de Trakt.
-    pub async fn set_watchlist(&self, token: &str, link: &TraktLink, on: bool) -> Result<()> {
-        if link.trakt_id == 0 {
-            bail!("la serie no está vinculada con Trakt");
-        }
-        let id = self.my_list_id(token).await?;
-        let path = format!("/users/me/lists/{id}/items{}", if on { "" } else { "/remove" });
-        self.send_json(self.req(reqwest::Method::POST, &path, Some(token)).json(&Self::watchlist_body(link))).await?;
-        Ok(())
-    }
-
-    /// Ids de Trakt (series y películas) de la lista «Ani · Mi lista».
-    pub async fn watchlist_ids(&self, token: &str) -> Result<Vec<u64>> {
-        let id = self.my_list_id(token).await?;
-        let v = self.send_json(self.req(reqwest::Method::GET, &format!("/users/me/lists/{id}/items"), Some(token))).await?;
-        Ok(v.as_array()
-            .map(|a| a.iter().filter_map(|i| i.pointer("/show/ids/trakt").or_else(|| i.pointer("/movie/ids/trakt")).and_then(Value::as_u64)).collect())
-            .unwrap_or_default())
-    }
-
-    /// Ids de Trakt (series y películas) de una lista personal.
-    pub async fn list_item_ids(&self, token: &str, list: u64) -> Result<Vec<u64>> {
+    /// Series y películas de una lista personal.
+    pub async fn list_items(&self, token: &str, list: u64) -> Result<Vec<SearchItem>> {
         let v = self.send_json(self.req(reqwest::Method::GET, &format!("/users/me/lists/{list}/items"), Some(token))).await?;
-        Ok(v.as_array()
-            .map(|a| a.iter().filter_map(|i| i.pointer("/show/ids/trakt").or_else(|| i.pointer("/movie/ids/trakt")).and_then(Value::as_u64)).collect())
-            .unwrap_or_default())
+        Ok(v.as_array().map(|a| a.iter().filter_map(Self::media_item).collect()).unwrap_or_default())
+    }
+
+    /// `{type, show|movie}` de Trakt → SearchItem.
+    fn media_item(item: &Value) -> Option<SearchItem> {
+        let t = item.get("type").and_then(Value::as_str).unwrap_or("show");
+        let (kind, key) = match t {
+            "movie" => (MediaKind::Movie, "movie"),
+            "show" => (MediaKind::Show, "show"),
+            _ => return None,
+        };
+        let m = item.get(key)?;
+        Some(SearchItem {
+            kind,
+            trakt_id: m.pointer("/ids/trakt").and_then(Value::as_u64)?,
+            slug: m.pointer("/ids/slug").and_then(Value::as_str).map(str::to_string),
+            title: m.get("title").and_then(Value::as_str).unwrap_or("").to_string(),
+            year: m.get("year").and_then(Value::as_u64).map(|y| y as u32),
+            overview: m.get("overview").and_then(Value::as_str).map(str::to_string),
+            tmdb: m.pointer("/ids/tmdb").and_then(Value::as_u64),
+            imdb: m.pointer("/ids/imdb").and_then(Value::as_str).map(str::to_string),
+        })
     }
 
     /// Añade o quita varias series/películas de una lista personal.
