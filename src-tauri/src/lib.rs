@@ -45,6 +45,8 @@ pub struct Core {
     data_dir: PathBuf,
     jk: RwLock<JkAnime>,
     scraper_source: RwLock<String>,
+    /// Scrapers de los servidores de vídeo (incluidos + descargados).
+    hosts: RwLock<Arc<Vec<ani_core::hosts::HostDef>>>,
     ytdlp: RwLock<Option<PathBuf>>,
     device: Mutex<Option<DeviceCode>>,
     seasons_cache: Mutex<HashMap<String, Vec<SeasonInfo>>>,
@@ -78,11 +80,57 @@ impl Core {
         self.data_dir.join("scraper").join("jkanime.json")
     }
 
+    fn hosts_dir(&self) -> PathBuf {
+        self.data_dir.join("scraper").join("hosts")
+    }
+
+    /// Carga los scrapers de servidores descargados (si son más nuevos).
+    async fn load_local_hosts(&self) {
+        let mut extra = Vec::new();
+        if let Ok(mut rd) = tokio::fs::read_dir(self.hosts_dir()).await {
+            while let Ok(Some(e)) = rd.next_entry().await {
+                if let Ok(t) = tokio::fs::read_to_string(e.path()).await {
+                    match ani_core::hosts::HostDef::parse(&t) {
+                        Ok(d) => extra.push(d),
+                        Err(err) => tracing::warn!("scraper {:?}: {err:#}", e.path()),
+                    }
+                }
+            }
+        }
+        *self.hosts.write().await = Arc::new(ani_core::hosts::merge(ani_core::hosts::embedded(), extra));
+    }
+
+    /// Descarga del repositorio los scrapers de servidores que tengan versión nueva.
+    async fn update_hosts(&self) -> anyhow::Result<u32> {
+        let text = self.http.get(ani_core::hosts::DEFAULT_INDEX_URL).send().await?.error_for_status()?.text().await?;
+        let index = ani_core::hosts::parse_index(&text)?;
+        let current = self.hosts.read().await.clone();
+        let base = ani_core::hosts::DEFAULT_INDEX_URL.trim_end_matches("index.json");
+        let mut n = 0;
+        for (file, ver) in index {
+            let have = current.iter().find(|d| d.name.to_lowercase().replace(['.', ' '], "") == file).map(|d| d.version).unwrap_or(0);
+            if ver <= have || !file.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+                continue;
+            }
+            let t = self.http.get(format!("{base}{file}.json")).send().await?.error_for_status()?.text().await?;
+            if ani_core::hosts::HostDef::parse(&t).is_ok() {
+                tokio::fs::create_dir_all(self.hosts_dir()).await?;
+                tokio::fs::write(self.hosts_dir().join(format!("{file}.json")), t).await?;
+                n += 1;
+            }
+        }
+        if n > 0 {
+            self.load_local_hosts().await;
+        }
+        Ok(n)
+    }
+
     async fn resolver_cfg(&self) -> ResolverConfig {
         let s = self.store.settings();
         let jk = self.jk.read().await.clone();
         let mut cfg = ResolverConfig::from_def(jk.def());
         cfg.mode = s.resolve_mode;
+        cfg.hosts = self.hosts.read().await.clone();
         cfg.ytdlp = self.ytdlp.read().await.clone();
         cfg.remote_url = Some(s.remote_resolver_url.clone()).filter(|u| !u.trim().is_empty());
         cfg.remote_token = Some(s.remote_resolver_token.clone()).filter(|u| !u.trim().is_empty());
@@ -642,7 +690,17 @@ impl Core {
         if !force_check && (!s.scraper_auto_update || trakt::now() - last < 6 * 3600) {
             return Ok("sin comprobar".into());
         }
-        let url = if s.scraper_update_url.trim().is_empty() { scraper_def::DEFAULT_UPDATE_URL.to_string() } else { s.scraper_update_url.clone() };
+        // Los scrapers de los servidores de vídeo se actualizan a la vez.
+        let hosts_msg = match self.update_hosts().await {
+            Ok(0) => String::new(),
+            Ok(n) => format!(" · {n} servidor(es) actualizado(s)"),
+            Err(e) => {
+                tracing::warn!("scrapers de servidores: {e:#}");
+                String::new()
+            }
+        };
+        // La rama «main» no existe: se usa la rama por defecto (HEAD).
+        let url = if s.scraper_update_url.trim().is_empty() { scraper_def::DEFAULT_UPDATE_URL.to_string() } else { s.scraper_update_url.replace("/manoloGith/ani/main/", "/manoloGith/ani/HEAD/") };
         let (def, text) = scraper_def::fetch_update(&self.http, &url).await?;
         self.store.write(|d| d.last_scraper_check = trakt::now())?;
         let current = self.jk.read().await.def().version;
@@ -651,9 +709,9 @@ impl Core {
             tokio::fs::write(&path, text).await?;
             let v = def.version;
             self.set_scraper(def, "actualizado").await;
-            return Ok(format!("actualizado a la versión {v}"));
+            return Ok(format!("actualizado a la versión {v}{hosts_msg}"));
         }
-        Ok(format!("ya tienes la última versión ({current})"))
+        Ok(format!("ya tienes la última versión ({current}){hosts_msg}"))
     }
 
     /// Localiza, instala y actualiza yt-dlp según los ajustes.
@@ -1179,10 +1237,26 @@ async fn scraper_update(st: AppState<'_>) -> Res<String> {
     st.init_scraper(true).await.map_err(|e| format!("{e:#}"))
 }
 
+/// Servidores de vídeo con scraper propio (para Ajustes).
+#[tauri::command]
+async fn hosts_list(st: AppState<'_>) -> Res<Value> {
+    let defs = st.hosts.read().await.clone();
+    let embedded = ani_core::hosts::embedded();
+    Ok(json!(defs
+        .iter()
+        .map(|d| {
+            let updated = embedded.iter().find(|e| e.name == d.name).map(|e| d.version > e.version).unwrap_or(true);
+            json!({ "name": d.name, "version": d.version, "updated": updated })
+        })
+        .collect::<Vec<_>>()))
+}
+
 #[tauri::command]
 async fn scraper_reset(st: AppState<'_>) -> Res<()> {
     let _ = tokio::fs::remove_file(st.scraper_path()).await;
+    let _ = tokio::fs::remove_dir_all(st.hosts_dir()).await;
     st.set_scraper(ScraperDef::embedded(), "embebido").await;
+    st.load_local_hosts().await;
     Ok(())
 }
 
@@ -1675,6 +1749,7 @@ pub fn run() {
             let core = Arc::new(Core {
                 jk: RwLock::new(JkAnime::new(http.clone(), ScraperDef::embedded())),
                 scraper_source: RwLock::new("embebido".into()),
+                hosts: RwLock::new(Arc::new(ani_core::hosts::embedded())),
                 ytdlp: RwLock::new(None),
                 device: Mutex::new(None),
                 seasons_cache: Mutex::new(HashMap::new()),
@@ -1693,6 +1768,7 @@ pub fn run() {
             });
             // La definición local se carga ya; la comprobación remota y yt-dlp, en segundo plano.
             tauri::async_runtime::block_on(core.load_local_scraper());
+            tauri::async_runtime::block_on(core.load_local_hosts());
             let c = core.clone();
             tauri::async_runtime::spawn(async move {
                 if let Err(e) = c.init_scraper(false).await {
@@ -1754,6 +1830,7 @@ pub fn run() {
             stream_status,
             native_play,
             trakt_sync_list,
+            hosts_list,
             trakt_sync_started,
             skip_segments,
             phone_setup_start,

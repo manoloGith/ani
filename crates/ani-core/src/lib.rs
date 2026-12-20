@@ -9,6 +9,7 @@
 //!   historial, calendario).
 //! - [`store`]: persistencia local de ajustes, progreso y "Mi lista".
 
+pub mod hosts;
 pub mod http;
 pub mod aniskip;
 pub mod introdb;

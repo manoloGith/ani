@@ -48,6 +48,8 @@ pub struct ResolverConfig {
     /// Real-Debrid (opcional): se intenta primero con los hosts compatibles.
     pub realdebrid: Option<crate::realdebrid::RealDebrid>,
     pub rd_domains: Vec<String>,
+    /// Scrapers de servidores (VOE, Streamwish…), actualizables.
+    pub hosts: std::sync::Arc<Vec<crate::hosts::HostDef>>,
 }
 
 impl ResolverConfig {
@@ -85,7 +87,8 @@ pub async fn resolve(client: &reqwest::Client, cfg: &ResolverConfig, url: &str, 
         ResolveMode::Remote => vec![Step::Remote],
         ResolveMode::Auto => {
             let mut s = Vec::new();
-            if cfg.is_own_player(url) {
+            // Reproductores de jkanime y servidores con scraper propio: primero el nativo.
+            if cfg.is_own_player(url) || crate::hosts::find(&cfg.hosts, url).is_some() {
                 s.push(Step::Native);
             }
             if cfg.ytdlp.is_some() {
@@ -208,6 +211,16 @@ pub async fn native(client: &reqwest::Client, url: &str, referer: &str, cfg: &Re
     let l = url.to_lowercase();
     if l.contains("um2.php") || l.contains("nozomi") {
         return nozomi(client, url, cfg).await;
+    }
+    if let Some(def) = crate::hosts::find(&cfg.hosts, url) {
+        match crate::hosts::extract(client, def, url, referer).await {
+            Ok(s) => return Ok(s),
+            Err(e) => {
+                tracing::info!("scraper {} falló: {e:#}", def.name);
+                let fallback = if l.contains("ok.ru") { okru(client, url).await } else { generic(client, url, referer).await };
+                return fallback.map_err(|e2| anyhow!("{e:#} · genérico: {e2:#}"));
+            }
+        }
     }
     if l.contains("ok.ru") {
         return okru(client, url).await;

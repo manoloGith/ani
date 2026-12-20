@@ -1131,6 +1131,11 @@ async function renderSettings(_m, token) {
   invoke('rd_status').then(drawRd).catch((e) => drawRd({ connected: false, error: errMsg(e) }));
 
   const scraperInfo = h('span', {}, `versión ${info.scraper_version} (${info.scraper_source})`);
+  // Servidores de vídeo con scraper propio (sólo para consultar).
+  const hostsBox = h('div', { class: 'chips hosts' });
+  const drawHosts = () => invoke('hosts_list').then((list) => hostsBox.replaceChildren(...list.map((x) =>
+    h('span', { class: 'chip', title: x.updated ? 'Actualizado desde el repositorio' : 'Incluido en la app' }, x.name, ' ', h('b', {}, `v${x.version}${x.updated ? ' ↑' : ''}`))))).catch(() => {});
+  drawHosts();
 
   setView(h('div', { class: 'page settings' },
     h('h1', {}, 'Ajustes'),
@@ -1178,8 +1183,11 @@ async function renderSettings(_m, token) {
       toggle(s, 'scraper_auto_update', 'Buscar actualizaciones del scraper', 'Si jkanime cambia, basta con actualizar scraper/jkanime.json en el repositorio.'),
       text(s, 'scraper_update_url', 'URL de actualización', null, 'url'),
       h('div', { class: 'row-btns', style: { margin: '10px 0' } },
-        btn('Buscar actualización', async () => { try { toast(await invoke('scraper_update')); const i = await invoke('app_info'); scraperInfo.textContent = `versión ${i.scraper_version} (${i.scraper_source})`; state.homeAt = 0; } catch (e) { toast(errMsg(e), true); } }, '', { dataset: { key: 'scr:update' } }),
-        btn('Restaurar el de fábrica', async () => { await invoke('scraper_reset'); const i = await invoke('app_info'); scraperInfo.textContent = `versión ${i.scraper_version} (${i.scraper_source})`; toast('Restaurado'); }, '', { dataset: { key: 'scr:reset' } }))),
+        btn('Buscar actualización', async () => { try { toast(await invoke('scraper_update')); const i = await invoke('app_info'); scraperInfo.textContent = `versión ${i.scraper_version} (${i.scraper_source})`; state.homeAt = 0; drawHosts(); } catch (e) { toast(errMsg(e), true); } }, '', { dataset: { key: 'scr:update' } }),
+        btn('Restaurar el de fábrica', async () => { await invoke('scraper_reset'); const i = await invoke('app_info'); scraperInfo.textContent = `versión ${i.scraper_version} (${i.scraper_source})`; drawHosts(); toast('Restaurado'); }, '', { dataset: { key: 'scr:reset' } }))),
+    h('section', { class: 'section' }, h('h2', {}, 'Servidores de vídeo soportados'),
+      h('p', { class: 'muted' }, 'Cada servidor tiene su propio scraper en scraper/hosts/ del repositorio y se actualiza junto con el de jkanime. Los demás servidores se intentan con yt-dlp, el resolutor remoto o un extractor genérico.'),
+      hostsBox),
     h('section', { class: 'section' }, h('h2', {}, 'Acerca de'),
       h('p', { class: 'muted' }, `Ani ${info.version} · ${info.platform} · fuente: ${info.base_url}`),
       info.data_dir ? h('p', { class: 'muted' }, `Datos guardados en: ${info.data_dir}`) : null)));

@@ -1,0 +1,17 @@
+{
+  "name": "Ok.ru",
+  "version": 1,
+  "domains": ["ok.ru", "odnoklassniki"],
+  "rewrite": [["/video/", "/videoembed/"]],
+  "steps": [
+    { "op": "fetch", "referer": "https://ok.ru/" },
+    { "op": "find", "regex": "data-options=['\"]([^'\"]+)['\"]", "into": ["opts"] },
+    { "op": "decode", "var": "opts", "steps": ["html_unescape", "json:/flashvars/metadata"], "into": "meta" },
+    { "op": "try", "alternatives": [
+      [ { "op": "decode", "var": "meta", "steps": ["json:/hlsManifestUrl"], "into": "video" } ],
+      [ { "op": "decode", "var": "meta", "steps": ["json:/ondemandHls"], "into": "video" } ],
+      [ { "op": "find", "regex": "\"url\"\\s*:\\s*\"(https?:[^\"]+)\"[^}]*\\}\\s*\\]", "from": "meta", "into": ["video"] } ]
+    ] }
+  ],
+  "result": { "url": "{video}", "referer": "https://ok.ru/" }
+}

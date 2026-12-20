@@ -1,0 +1,22 @@
+{
+  "name": "Filemoon",
+  "version": 1,
+  "domains": ["filemoon", "moonplayer", "kerapoxy", "smdfs40r", "bf0skv", "z1ekv717", "l1afav", "222i8x", "8mhlloqo", "96ar", "xcoic", "f51rm", "furher", "1azayf9w", "boosteradx", "mooncloud"],
+  "rewrite": [["/d/", "/e/"]],
+  "steps": [
+    { "op": "fetch" },
+    { "op": "try", "optional": true, "alternatives": [
+      [
+        { "op": "find", "regex": "<iframe[^>]+src=['\"]([^'\"]+)['\"]", "into": ["frame"] },
+        { "op": "decode", "var": "frame", "steps": ["absolute"] },
+        { "op": "fetch", "url": "{frame}", "referer": "{page_url}" }
+      ]
+    ] },
+    { "op": "try", "optional": true, "alternatives": [ [ { "op": "unpack" } ] ] },
+    { "op": "try", "alternatives": [
+      [ { "op": "find", "regex": "file\\s*:\\s*['\"](https?://[^'\"]+\\.m3u8[^'\"]*)['\"]", "into": ["video"] } ],
+      [ { "op": "find", "regex": "(https?://[^\"'\\s<>]+?\\.m3u8[^\"'\\s<>]*)", "into": ["video"] } ]
+    ] }
+  ],
+  "result": { "url": "{video}", "kind": "hls", "referer": "{origin}/" }
+}

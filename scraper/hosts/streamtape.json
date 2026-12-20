@@ -1,0 +1,14 @@
+{
+  "name": "Streamtape",
+  "version": 1,
+  "domains": ["streamtape", "strtape", "stape", "streamta.pe", "strcloud", "shavetape", "tapeblocker", "tapewithadblock", "adblockstreamtape", "streamadblocker"],
+  "rewrite": [["/v/", "/e/"]],
+  "steps": [
+    { "op": "fetch" },
+    { "op": "find", "regex": "getElementById\\(['\"](?:robotlink|ideoolink|norobotlink|botlink)['\"]\\)\\.innerHTML\\s*=\\s*['\"]([^'\"]+)['\"]\\s*\\+\\s*\\(?['\"]([^'\"]+)['\"]\\)?\\.substring\\((\\d+)\\)(?:\\.substring\\((\\d+)\\))?", "into": ["a", "b", "n1", "n2"] },
+    { "op": "decode", "var": "b", "steps": ["substring:{n1}"] },
+    { "op": "try", "optional": true, "alternatives": [ [ { "op": "find", "regex": "^(\\d+)$", "from": "n2", "into": ["n2ok"] }, { "op": "decode", "var": "b", "steps": ["substring:{n2ok}"] } ] ] },
+    { "op": "set", "var": "video", "value": "https:{a}{b}&stream=1" }
+  ],
+  "result": { "url": "{video}", "kind": "mp4", "referer": "{origin}/" }
+}

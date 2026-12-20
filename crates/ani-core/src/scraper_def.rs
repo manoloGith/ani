@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 pub const EMBEDDED_JSON: &str = include_str!("../../../scraper/jkanime.json");
 
 /// URL por defecto de la definición publicada en el repositorio.
-pub const DEFAULT_UPDATE_URL: &str = "https://raw.githubusercontent.com/manoloGith/ani/main/scraper/jkanime.json";
+pub const DEFAULT_UPDATE_URL: &str = "https://raw.githubusercontent.com/manoloGith/ani/HEAD/scraper/jkanime.json";
 
 static EMBEDDED_VALUE: LazyLock<serde_json::Value> =
     LazyLock::new(|| serde_json::from_str(EMBEDDED_JSON).expect("scraper/jkanime.json embebido inválido"));
