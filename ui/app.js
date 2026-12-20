@@ -1509,6 +1509,7 @@ const player = {
         .then((w) => { if (w) this.log(`Trakt: ${pr >= 80 ? 'marcado como visto' : 'detenido'} · ${w}`, 'ok'); })
         .catch((e) => this.log(`Trakt: ${errMsg(e)}`, 'err'));
     }
+    invoke('trakt_sync_started').catch(() => {});
     this.log(`Reproductor nativo cerrado (${res.action}) en ${fmtTime(res.position)}.`, 'ok');
     const go = res.action === 'next' || (res.action === 'ended' && this.info?.has_next && state.settings?.autoplay_next);
     if (go) { this.goEpisode(1); return true; }
@@ -1700,6 +1701,7 @@ const player = {
   async stop(navigate = true) {
     await this.saveProgress();
     if (this.scrobbled) this.scrobble('stop');
+    invoke('trakt_sync_started').catch(() => {});
     clearInterval(this.saveTimer);
     clearTimeout(this.nextTimer);
     this.destroyMedia();

@@ -305,6 +305,36 @@ impl Core {
         Ok(became)
     }
 
+    /// Deja la lista «Ani · Has empezado» de Trakt igual que la fila de la app:
+    /// series con algún episodio visto o empezado que no están en Mi lista.
+    async fn sync_started_list(&self, t: &Trakt, tok: &str) -> anyhow::Result<()> {
+        let (progress, list) = self.store.read(|d| (d.progress.clone(), d.my_list.clone()));
+        let mut want: Vec<TraktLink> = Vec::new();
+        for p in progress.values() {
+            if list.iter().any(|c| c.slug == p.card.slug) {
+                continue;
+            }
+            if let Some(l) = self.link_for_card(&p.card).await.filter(|l| l.trakt_id > 0) {
+                if !want.iter().any(|w| w.trakt_id == l.trakt_id) {
+                    want.push(l);
+                }
+            }
+        }
+        let id = t.list_id(tok, Trakt::STARTED_LIST, "Series empezadas en Ani que no están en «Mi lista»").await?;
+        let have = t.list_item_ids(tok, id).await?;
+        let add: Vec<&TraktLink> = want.iter().filter(|l| !have.contains(&l.trakt_id)).collect();
+        t.list_set(tok, id, &add, true).await?;
+        // Las que ya no tocan (añadidas a Mi lista o quitadas de Seguir viendo) se quitan.
+        let links = self.store.read(|d| d.trakt_links.clone());
+        let stale: Vec<TraktLink> = have
+            .iter()
+            .filter(|h| !want.iter().any(|w| w.trakt_id == **h))
+            .filter_map(|h| links.values().find(|l| l.trakt_id == *h).cloned())
+            .collect();
+        t.list_set(tok, id, &stale.iter().collect::<Vec<_>>(), false).await?;
+        Ok(())
+    }
+
     /// Vínculo de la ficha; si no lo hay y la cuenta de Trakt está conectada,
     /// lo busca solo (para que todo se guarde en Trakt sin pulsar nada).
     async fn link_for_card(&self, card: &AnimeCard) -> Option<TraktLink> {
@@ -886,7 +916,10 @@ async fn toggle_my_list(st: AppState<'_>, card: AnimeCard) -> Res<bool> {
             let Some(link) = core.link_for_card(&card).await else { return };
             if let Ok((t, tok)) = core.trakt_auth().await {
                 if let Err(e) = t.set_watchlist(&tok, &link, on).await {
-                    tracing::warn!("watchlist de Trakt: {e:#}");
+                    tracing::warn!("Mi lista en Trakt: {e:#}");
+                }
+                if let Err(e) = core.sync_started_list(&t, &tok).await {
+                    tracing::warn!("lista «Has empezado» de Trakt: {e:#}");
                 }
             }
         });
@@ -920,7 +953,20 @@ async fn trakt_sync_list(st: AppState<'_>) -> Res<u32> {
             let _ = t.set_watchlist(&tok, &l, true).await;
         }
     }
+    if let Err(e) = st.sync_started_list(&t, &tok).await {
+        tracing::warn!("lista «Has empezado» de Trakt: {e:#}");
+    }
     Ok(added)
+}
+
+/// Actualiza la lista «Ani · Has empezado» de Trakt (tras ver algo).
+#[tauri::command]
+async fn trakt_sync_started(st: AppState<'_>) -> Res<()> {
+    if st.store.read(|d| d.trakt_tokens.is_none()) {
+        return Ok(());
+    }
+    let (t, tok) = st.trakt_auth().await.map_err(|e| format!("{e:#}"))?;
+    st.sync_started_list(&t, &tok).await.map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]
@@ -1557,6 +1603,7 @@ pub fn run() {
             stream_status,
             native_play,
             trakt_sync_list,
+            trakt_sync_started,
             skip_segments,
             phone_setup_start,
             phone_setup_poll,

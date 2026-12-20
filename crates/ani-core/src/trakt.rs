@@ -352,22 +352,72 @@ impl Trakt {
         }
     }
 
-    /// Añade o quita la serie/película de la lista de seguimiento ("watchlist") de Trakt.
+    /// Nombre de la lista personal de Trakt donde se guarda Mi lista. No se usa
+    /// la watchlist porque Trakt quita de ella las series en cuanto empiezas a verlas.
+    pub const LIST_NAME: &'static str = "Ani · Mi lista";
+    /// Lista personal con las series empezadas que no están en Mi lista.
+    pub const STARTED_LIST: &'static str = "Ani · Has empezado";
+
+    async fn my_list_id(&self, token: &str) -> Result<u64> {
+        self.list_id(token, Self::LIST_NAME, "Series de «Mi lista» en Ani").await
+    }
+
+    /// Id de una lista personal por su nombre (la crea, privada, si no existe).
+    pub async fn list_id(&self, token: &str, name: &str, description: &str) -> Result<u64> {
+        let v = self.send_json(self.req(reqwest::Method::GET, "/users/me/lists", Some(token))).await?;
+        if let Some(id) = v
+            .as_array()
+            .and_then(|a| a.iter().find(|l| l["name"].as_str() == Some(name)))
+            .and_then(|l| l.pointer("/ids/trakt").and_then(Value::as_u64))
+        {
+            return Ok(id);
+        }
+        let body = json!({ "name": name, "description": description, "privacy": "private", "display_numbers": false, "allow_comments": false });
+        let v = self.send_json(self.req(reqwest::Method::POST, "/users/me/lists", Some(token)).json(&body)).await?;
+        v.pointer("/ids/trakt").and_then(Value::as_u64).ok_or_else(|| anyhow!("Trakt no devolvió la lista creada"))
+    }
+
+    /// Añade o quita la serie/película de la lista «Ani · Mi lista» de Trakt.
     pub async fn set_watchlist(&self, token: &str, link: &TraktLink, on: bool) -> Result<()> {
         if link.trakt_id == 0 {
             bail!("la serie no está vinculada con Trakt");
         }
-        let path = if on { "/sync/watchlist" } else { "/sync/watchlist/remove" };
-        self.send_json(self.req(reqwest::Method::POST, path, Some(token)).json(&Self::watchlist_body(link))).await?;
+        let id = self.my_list_id(token).await?;
+        let path = format!("/users/me/lists/{id}/items{}", if on { "" } else { "/remove" });
+        self.send_json(self.req(reqwest::Method::POST, &path, Some(token)).json(&Self::watchlist_body(link))).await?;
         Ok(())
     }
 
-    /// Ids de Trakt (series y películas) de la watchlist.
+    /// Ids de Trakt (series y películas) de la lista «Ani · Mi lista».
     pub async fn watchlist_ids(&self, token: &str) -> Result<Vec<u64>> {
-        let v = self.send_json(self.req(reqwest::Method::GET, "/sync/watchlist", Some(token))).await?;
+        let id = self.my_list_id(token).await?;
+        let v = self.send_json(self.req(reqwest::Method::GET, &format!("/users/me/lists/{id}/items"), Some(token))).await?;
         Ok(v.as_array()
             .map(|a| a.iter().filter_map(|i| i.pointer("/show/ids/trakt").or_else(|| i.pointer("/movie/ids/trakt")).and_then(Value::as_u64)).collect())
             .unwrap_or_default())
+    }
+
+    /// Ids de Trakt (series y películas) de una lista personal.
+    pub async fn list_item_ids(&self, token: &str, list: u64) -> Result<Vec<u64>> {
+        let v = self.send_json(self.req(reqwest::Method::GET, &format!("/users/me/lists/{list}/items"), Some(token))).await?;
+        Ok(v.as_array()
+            .map(|a| a.iter().filter_map(|i| i.pointer("/show/ids/trakt").or_else(|| i.pointer("/movie/ids/trakt")).and_then(Value::as_u64)).collect())
+            .unwrap_or_default())
+    }
+
+    /// Añade o quita varias series/películas de una lista personal.
+    pub async fn list_set(&self, token: &str, list: u64, links: &[&TraktLink], on: bool) -> Result<()> {
+        let (mut shows, mut movies) = (Vec::new(), Vec::new());
+        for l in links.iter().filter(|l| l.trakt_id > 0) {
+            let item = json!({ "ids": { "trakt": l.trakt_id } });
+            if l.kind == MediaKind::Movie { movies.push(item) } else { shows.push(item) }
+        }
+        if shows.is_empty() && movies.is_empty() {
+            return Ok(());
+        }
+        let path = format!("/users/me/lists/{list}/items{}", if on { "" } else { "/remove" });
+        self.send_json(self.req(reqwest::Method::POST, &path, Some(token)).json(&json!({ "shows": shows, "movies": movies }))).await?;
+        Ok(())
     }
 
     /// Episodios (temporada, número) marcados como vistos en Trakt.
