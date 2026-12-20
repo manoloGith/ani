@@ -1,13 +1,50 @@
 {
   "name": "Mixdrop",
-  "version": 1,
-  "domains": ["mixdrop", "mixdrp", "m1xdrop", "mdbekjwqa", "mdfx9dc8n", "mdzsmutpcvykb", "mixdropjmk", "mxdrop"],
-  "rewrite": [["/f/", "/e/"]],
-  "steps": [
-    { "op": "fetch" },
-    { "op": "unpack" },
-    { "op": "find", "regex": "(?:MDCore|vsr)\\.wurl\\s*=\\s*['\"]([^'\"]+)['\"]", "into": ["video"] },
-    { "op": "decode", "var": "video", "steps": ["absolute"] }
+  "version": 2,
+  "domains": [
+    "mixdrop",
+    "mixdrp",
+    "m1xdrop",
+    "mdbekjwqa",
+    "mdfx9dc8n",
+    "mdzsmutpcvykb",
+    "mixdropjmk",
+    "mxdrop"
   ],
-  "result": { "url": "{video}", "kind": "mp4", "referer": "{origin}/" }
+  "names": [
+    "mixdrop"
+  ],
+  "rewrite": [
+    [
+      "/f/",
+      "/e/"
+    ]
+  ],
+  "steps": [
+    {
+      "op": "fetch"
+    },
+    {
+      "op": "unpack"
+    },
+    {
+      "op": "find",
+      "regex": "(?:MDCore|vsr)\\.wurl\\s*=\\s*['\"]([^'\"]+)['\"]",
+      "into": [
+        "video"
+      ]
+    },
+    {
+      "op": "decode",
+      "var": "video",
+      "steps": [
+        "absolute"
+      ]
+    }
+  ],
+  "result": {
+    "url": "{video}",
+    "kind": "mp4",
+    "referer": "{origin}/"
+  }
 }

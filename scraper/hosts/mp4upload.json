@@ -1,13 +1,47 @@
 {
   "name": "Mp4upload",
-  "version": 1,
-  "domains": ["mp4upload"],
-  "steps": [
-    { "op": "fetch", "referer": "https://www.mp4upload.com/" },
-    { "op": "try", "alternatives": [
-      [ { "op": "find", "regex": "src\\s*:\\s*['\"](https?://[^'\"]+\\.mp4[^'\"]*)['\"]", "into": ["video"] } ],
-      [ { "op": "unpack" }, { "op": "find", "regex": "(https?://[^\"'\\s<>]+?\\.mp4[^\"'\\s<>]*)", "into": ["video"] } ]
-    ] }
+  "version": 2,
+  "domains": [
+    "mp4upload"
   ],
-  "result": { "url": "{video}", "kind": "mp4", "referer": "https://www.mp4upload.com/" }
+  "names": [
+    "mp4upload"
+  ],
+  "steps": [
+    {
+      "op": "fetch",
+      "referer": "https://www.mp4upload.com/"
+    },
+    {
+      "op": "try",
+      "alternatives": [
+        [
+          {
+            "op": "find",
+            "regex": "src\\s*:\\s*['\"](https?://[^'\"]+\\.mp4[^'\"]*)['\"]",
+            "into": [
+              "video"
+            ]
+          }
+        ],
+        [
+          {
+            "op": "unpack"
+          },
+          {
+            "op": "find",
+            "regex": "(https?://[^\"'\\s<>]+?\\.mp4[^\"'\\s<>]*)",
+            "into": [
+              "video"
+            ]
+          }
+        ]
+      ]
+    }
+  ],
+  "result": {
+    "url": "{video}",
+    "kind": "mp4",
+    "referer": "https://www.mp4upload.com/"
+  }
 }

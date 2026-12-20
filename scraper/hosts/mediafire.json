@@ -1,13 +1,51 @@
 {
   "name": "Mediafire",
-  "version": 1,
-  "domains": ["mediafire"],
-  "steps": [
-    { "op": "fetch" },
-    { "op": "try", "alternatives": [
-      [ { "op": "find", "regex": "href=['\"](https?://download\\d*\\.mediafire\\.com/[^'\"]+)['\"]", "into": ["video"] } ],
-      [ { "op": "find", "regex": "data-scrambled-url=['\"]([A-Za-z0-9+/=]+)['\"]", "into": ["enc"] }, { "op": "decode", "var": "enc", "steps": ["base64"], "into": "video" } ]
-    ] }
+  "version": 2,
+  "domains": [
+    "mediafire"
   ],
-  "result": { "url": "{video}", "kind": "mp4", "referer": "https://www.mediafire.com/" }
+  "names": [
+    "mediafire"
+  ],
+  "steps": [
+    {
+      "op": "fetch"
+    },
+    {
+      "op": "try",
+      "alternatives": [
+        [
+          {
+            "op": "find",
+            "regex": "href=['\"](https?://download\\d*\\.mediafire\\.com/[^'\"]+)['\"]",
+            "into": [
+              "video"
+            ]
+          }
+        ],
+        [
+          {
+            "op": "find",
+            "regex": "data-scrambled-url=['\"]([A-Za-z0-9+/=]+)['\"]",
+            "into": [
+              "enc"
+            ]
+          },
+          {
+            "op": "decode",
+            "var": "enc",
+            "steps": [
+              "base64"
+            ],
+            "into": "video"
+          }
+        ]
+      ]
+    }
+  ],
+  "result": {
+    "url": "{video}",
+    "kind": "mp4",
+    "referer": "https://www.mediafire.com/"
+  }
 }

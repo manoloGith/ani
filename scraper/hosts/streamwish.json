@@ -1,16 +1,169 @@
 {
   "name": "Streamwish",
-  "version": 1,
-  "domains": ["streamwish", "wishembed", "swhoi", "swdyu", "strwish", "playerwish", "wishonly", "sfastwish", "flaswish", "obeywish", "embedwish", "awish", "dwish", "cdnwish", "hlswish", "iplayerhls", "hlsflast", "streamhg", "dhcplay", "jodwish", "asnwish", "mwish", "fviplions"],
-  "steps": [
-    { "op": "fetch" },
-    { "op": "try", "optional": true, "alternatives": [ [ { "op": "unpack" } ] ] },
-    { "op": "try", "alternatives": [
-      [ { "op": "find", "regex": "['\"]hls2['\"]\\s*:\\s*['\"](https?://[^'\"]+)['\"]", "into": ["video"] } ],
-      [ { "op": "find", "regex": "file\\s*:\\s*['\"](https?://[^'\"]+\\.m3u8[^'\"]*)['\"]", "into": ["video"] } ],
-      [ { "op": "find", "regex": "['\"]hls4['\"]\\s*:\\s*['\"]([^'\"]+)['\"]", "into": ["rel"] }, { "op": "decode", "var": "rel", "steps": ["absolute"], "into": "video" } ],
-      [ { "op": "find", "regex": "(https?://[^\"'\\s<>]+?\\.m3u8[^\"'\\s<>]*)", "into": ["video"] } ]
-    ] }
+  "version": 2,
+  "domains": [
+    "streamwish",
+    "wishembed",
+    "swhoi",
+    "swdyu",
+    "strwish",
+    "playerwish",
+    "wishonly",
+    "sfastwish",
+    "flaswish",
+    "obeywish",
+    "embedwish",
+    "awish",
+    "dwish",
+    "cdnwish",
+    "hlswish",
+    "iplayerhls",
+    "hlsflast",
+    "streamhg",
+    "dhcplay",
+    "jodwish",
+    "asnwish",
+    "mwish",
+    "fviplions",
+    "hgcloud",
+    "hglink",
+    "niramirus",
+    "medixiru",
+    "kswplayer",
+    "uqloads",
+    "neko-stream",
+    "streamgg",
+    "multimovies"
   ],
-  "result": { "url": "{video}", "kind": "hls", "referer": "{origin}/" }
+  "names": [
+    "streamwish",
+    "wish"
+  ],
+  "steps": [
+    {
+      "op": "set",
+      "var": "id",
+      "value": "{url}"
+    },
+    {
+      "op": "decode",
+      "var": "id",
+      "steps": [
+        "replace:?=>/"
+      ]
+    },
+    {
+      "op": "find",
+      "regex": "/[efd]/([a-zA-Z0-9]+)",
+      "from": "id",
+      "into": [
+        "id"
+      ]
+    },
+    {
+      "op": "try",
+      "alternatives": [
+        [
+          {
+            "op": "fetch"
+          },
+          {
+            "op": "try",
+            "optional": true,
+            "alternatives": [
+              [
+                {
+                  "op": "unpack"
+                }
+              ]
+            ]
+          },
+          {
+            "op": "find",
+            "regex": "(https?://[^\"'\\s<>]*m3u8[^\"'\\s<>]*)",
+            "into": [
+              "video"
+            ]
+          }
+        ],
+        [
+          {
+            "op": "fetch",
+            "url": "https://streamwish.com/e/{id}"
+          },
+          {
+            "op": "try",
+            "optional": true,
+            "alternatives": [
+              [
+                {
+                  "op": "unpack"
+                }
+              ]
+            ]
+          },
+          {
+            "op": "find",
+            "regex": "(https?://[^\"'\\s<>]*m3u8[^\"'\\s<>]*)",
+            "into": [
+              "video"
+            ]
+          }
+        ],
+        [
+          {
+            "op": "fetch",
+            "url": "https://niramirus.com/e/{id}"
+          },
+          {
+            "op": "try",
+            "optional": true,
+            "alternatives": [
+              [
+                {
+                  "op": "unpack"
+                }
+              ]
+            ]
+          },
+          {
+            "op": "find",
+            "regex": "(https?://[^\"'\\s<>]*m3u8[^\"'\\s<>]*)",
+            "into": [
+              "video"
+            ]
+          }
+        ],
+        [
+          {
+            "op": "fetch",
+            "url": "https://medixiru.com/e/{id}"
+          },
+          {
+            "op": "try",
+            "optional": true,
+            "alternatives": [
+              [
+                {
+                  "op": "unpack"
+                }
+              ]
+            ]
+          },
+          {
+            "op": "find",
+            "regex": "(https?://[^\"'\\s<>]*m3u8[^\"'\\s<>]*)",
+            "into": [
+              "video"
+            ]
+          }
+        ]
+      ]
+    }
+  ],
+  "result": {
+    "url": "{video}",
+    "kind": "hls",
+    "referer": "{origin}/"
+  }
 }

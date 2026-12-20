@@ -2,7 +2,7 @@
 //!
 //! - [`jkanime`]: scraper del catálogo, episodios y servidores de jkanime.
 //! - [`resolver`]: convierte el enlace de un servidor en un stream reproducible
-//!   (yt-dlp, extractores nativos o un resolutor remoto).
+//!   (scrapers de servidores en `hosts` y extractores propios).
 //! - [`proxy`]: servidor HTTP local que reenvía los streams con las cabeceras
 //!   necesarias (Referer, User-Agent…) y reescribe listas HLS.
 //! - [`trakt`]: cliente de Trakt.tv (OAuth por código de dispositivo, scrobble,
@@ -25,6 +25,5 @@ pub mod setup_server;
 pub mod store;
 pub mod trakt;
 pub mod unpacker;
-pub mod ytdlp;
 
 pub use models::*;

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/ani-core", "crates/ani-resolver", "crates/tauri-plugin-exoplayer", "src-tauri"]
+members = ["crates/ani-core", "crates/tauri-plugin-exoplayer", "src-tauri"]
 
 [workspace.package]
 version = "0.1.0"

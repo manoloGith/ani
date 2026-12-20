@@ -1,16 +1,98 @@
 {
   "name": "VidHide",
-  "version": 1,
-  "domains": ["vidhide", "vidhidepro", "vidhidevip", "vidhidepre", "filelions", "lylxan", "vid-guard", "dhtpre", "peytonepre", "ryderjet", "smoothpre", "movearnpre", "mivalyo", "dintezuvio", "callistanise", "minochinos"],
-  "steps": [
-    { "op": "fetch" },
-    { "op": "try", "optional": true, "alternatives": [ [ { "op": "unpack" } ] ] },
-    { "op": "try", "alternatives": [
-      [ { "op": "find", "regex": "['\"]hls2['\"]\\s*:\\s*['\"](https?://[^'\"]+)['\"]", "into": ["video"] } ],
-      [ { "op": "find", "regex": "['\"]hls4['\"]\\s*:\\s*['\"]([^'\"]+)['\"]", "into": ["rel"] }, { "op": "decode", "var": "rel", "steps": ["absolute"], "into": "video" } ],
-      [ { "op": "find", "regex": "file\\s*:\\s*['\"](https?://[^'\"]+\\.m3u8[^'\"]*)['\"]", "into": ["video"] } ],
-      [ { "op": "find", "regex": "(https?://[^\"'\\s<>]+?\\.m3u8[^\"'\\s<>]*)", "into": ["video"] } ]
-    ] }
+  "version": 2,
+  "domains": [
+    "vidhide",
+    "vidhidepro",
+    "vidhidevip",
+    "vidhidepre",
+    "filelions",
+    "lylxan",
+    "vid-guard",
+    "dhtpre",
+    "peytonepre",
+    "ryderjet",
+    "smoothpre",
+    "movearnpre",
+    "mivalyo",
+    "dintezuvio",
+    "callistanise",
+    "minochinos"
   ],
-  "result": { "url": "{video}", "kind": "hls", "referer": "{origin}/" }
+  "names": [
+    "vidhide",
+    "filelions",
+    "earnvids",
+    "vidguard"
+  ],
+  "steps": [
+    {
+      "op": "fetch"
+    },
+    {
+      "op": "try",
+      "optional": true,
+      "alternatives": [
+        [
+          {
+            "op": "unpack"
+          }
+        ]
+      ]
+    },
+    {
+      "op": "try",
+      "alternatives": [
+        [
+          {
+            "op": "find",
+            "regex": "['\"]hls2['\"]\\s*:\\s*['\"](https?://[^'\"]+)['\"]",
+            "into": [
+              "video"
+            ]
+          }
+        ],
+        [
+          {
+            "op": "find",
+            "regex": "['\"]hls4['\"]\\s*:\\s*['\"]([^'\"]+)['\"]",
+            "into": [
+              "rel"
+            ]
+          },
+          {
+            "op": "decode",
+            "var": "rel",
+            "steps": [
+              "absolute"
+            ],
+            "into": "video"
+          }
+        ],
+        [
+          {
+            "op": "find",
+            "regex": "file\\s*:\\s*['\"](https?://[^'\"]+\\.m3u8[^'\"]*)['\"]",
+            "into": [
+              "video"
+            ]
+          }
+        ],
+        [
+          {
+            "op": "find",
+            "regex": "(https?://[^\"'\\s<>]+?\\.m3u8[^\"'\\s<>]*)",
+            "into": [
+              "video"
+            ]
+          }
+        ]
+      ]
+    }
+  ],
+  "result": {
+    "url": "{video}",
+    "kind": "hls",
+    "referer": "{origin}/"
+  }
 }

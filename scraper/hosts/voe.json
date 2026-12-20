@@ -1,28 +1,107 @@
 {
   "name": "VOE",
-  "version": 1,
-  "domains": ["voe.sx", "voe.", "voeunblock", "voe-un-block", "launchreliantcleaverriver", "jilliandescribecompany", "kellywhatcould", "brucevotewithin", "robertordercharacter", "christopheruntilpoint", "mikaylaarealike", "lauradaydo", "sandrataxeight"],
-  "steps": [
-    { "op": "fetch" },
-    { "op": "try", "optional": true, "alternatives": [
-      [
-        { "op": "find", "regex": "window\\.location\\.href\\s*=\\s*['\"](https?://[^'\"]+)['\"]", "into": ["next"] },
-        { "op": "fetch", "url": "{next}", "referer": "{url}" }
-      ]
-    ] },
-    { "op": "try", "alternatives": [
-      [
-        { "op": "find", "regex": "<script[^>]+type=['\"]application/json['\"][^>]*>\\s*(\\[[^<]+\\])\\s*</script>", "into": ["blob"] },
-        { "op": "decode", "var": "blob", "steps": ["json:/0", "rot13", "strip:@$,^^,~@,%?,*~,!!,#&", "base64", "shift:-3", "reverse", "base64", "json:/source"], "into": "video" }
-      ],
-      [
-        { "op": "find", "regex": "['\"]hls['\"]\\s*:\\s*['\"](https?://[^'\"]+)['\"]", "into": ["video"] }
-      ],
-      [
-        { "op": "find", "regex": "['\"]hls['\"]\\s*:\\s*['\"]([A-Za-z0-9+/=]+)['\"]", "into": ["enc"] },
-        { "op": "decode", "var": "enc", "steps": ["base64"], "into": "video" }
-      ]
-    ] }
+  "version": 2,
+  "domains": [
+    "voe.sx",
+    "voe.",
+    "voeunblock",
+    "voe-un-block",
+    "launchreliantcleaverriver",
+    "jilliandescribecompany",
+    "kellywhatcould",
+    "brucevotewithin",
+    "robertordercharacter",
+    "christopheruntilpoint",
+    "mikaylaarealike",
+    "lauradaydo",
+    "sandrataxeight"
   ],
-  "result": { "url": "{video}", "kind": "hls", "referer": "{origin}/" }
+  "names": [
+    "voe"
+  ],
+  "steps": [
+    {
+      "op": "fetch"
+    },
+    {
+      "op": "try",
+      "optional": true,
+      "alternatives": [
+        [
+          {
+            "op": "find",
+            "regex": "window\\.location\\.href\\s*=\\s*['\"](https?://[^'\"]+)['\"]",
+            "into": [
+              "next"
+            ]
+          },
+          {
+            "op": "fetch",
+            "url": "{next}",
+            "referer": "{url}"
+          }
+        ]
+      ]
+    },
+    {
+      "op": "try",
+      "alternatives": [
+        [
+          {
+            "op": "find",
+            "regex": "<script[^>]+type=['\"]application/json['\"][^>]*>\\s*(\\[[^<]+\\])\\s*</script>",
+            "into": [
+              "blob"
+            ]
+          },
+          {
+            "op": "decode",
+            "var": "blob",
+            "steps": [
+              "json:/0",
+              "rot13",
+              "strip:@$,^^,~@,%?,*~,!!,#&",
+              "base64",
+              "shift:-3",
+              "reverse",
+              "base64",
+              "json:/source"
+            ],
+            "into": "video"
+          }
+        ],
+        [
+          {
+            "op": "find",
+            "regex": "['\"]hls['\"]\\s*:\\s*['\"](https?://[^'\"]+)['\"]",
+            "into": [
+              "video"
+            ]
+          }
+        ],
+        [
+          {
+            "op": "find",
+            "regex": "['\"]hls['\"]\\s*:\\s*['\"]([A-Za-z0-9+/=]+)['\"]",
+            "into": [
+              "enc"
+            ]
+          },
+          {
+            "op": "decode",
+            "var": "enc",
+            "steps": [
+              "base64"
+            ],
+            "into": "video"
+          }
+        ]
+      ]
+    }
+  ],
+  "result": {
+    "url": "{video}",
+    "kind": "hls",
+    "referer": "{origin}/"
+  }
 }

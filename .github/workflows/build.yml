@@ -43,16 +43,16 @@ jobs:
       - run: npm ci
       - name: Compilar la app (sin instalador)
         run: npx tauri build --no-bundle
-      - name: Compilar ani-resolver
-        run: cargo build --release -p ani-resolver
       - name: Reunir la versión portable
         shell: pwsh
         run: |
           $dir = "out/Ani"
           New-Item -ItemType Directory -Force "$dir/datos" | Out-Null
           Copy-Item target/release/ani.exe "$dir/Ani.exe"
-          Copy-Item target/release/ani-resolver.exe "$dir/"
-          Set-Content -Encoding utf8 "$dir/datos/LEEME.txt" "Aqui guarda Ani sus ajustes, progreso, yt-dlp y la cache. Copia la carpeta Ani entera para llevartela a otro PC."
+          New-Item -ItemType Directory -Force "$dir/datos/scraper" | Out-Null
+          Copy-Item scraper/jkanime.json "$dir/datos/scraper/"
+          Copy-Item -Recurse scraper/hosts "$dir/datos/scraper/hosts"
+          Set-Content -Encoding utf8 "$dir/datos/LEEME.txt" "Aqui guarda Ani sus ajustes, progreso, scrapers (carpeta scraper) y la cache. Copia la carpeta Ani entera para llevartela a otro PC."
           Get-ChildItem -Recurse out
       - uses: actions/upload-artifact@v4
         with:

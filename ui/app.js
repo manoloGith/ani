@@ -1055,7 +1055,7 @@ function guessSeason(title) {
 // ============================================================ Ajustes
 
 async function renderSettings(_m, token) {
-  const [s, info, yt, tk] = await Promise.all([invoke('get_settings'), invoke('app_info'), invoke('ytdlp_status'), invoke('trakt_status')]);
+  const [s, info, tk] = await Promise.all([invoke('get_settings'), invoke('app_info'), invoke('trakt_status')]);
   if (token !== renderToken) return;
   state.settings = s;
   const save = async (msg = 'Guardado') => {
@@ -1068,8 +1068,8 @@ async function renderSettings(_m, token) {
   const text = (obj, key, label, hint, type = 'text', after) => {
     const i = h('input', { class: 'input small focusable', type, value: obj[key] ?? '', autocomplete: 'off', spellcheck: 'false', dataset: { key: `set:${key}` } });
     const commit = async () => {
-      const v = i.value.trim() || (key === 'ytdlp_path' ? null : '');
-      if (v === (obj[key] ?? (key === 'ytdlp_path' ? null : ''))) return;
+      const v = i.value.trim();
+      if (v === (obj[key] ?? '')) return;
       obj[key] = v;
       await save();
       after?.();
@@ -1102,18 +1102,6 @@ async function renderSettings(_m, token) {
   };
   drawTrakt(tk);
 
-  // --- yt-dlp
-  const ytBox = h('div');
-  const drawYt = (y) => {
-    ytBox.replaceChildren(
-      field('Estado', h('span', {}, !y.supported ? 'No disponible en Android: usa el resolutor remoto o los extractores nativos' : y.path ? `Instalado ${y.version || ''}` : 'No instalado')),
-      y.supported ? h('div', { class: 'row-btns', style: { margin: '10px 0' } },
-        btn(y.path ? 'Reinstalar' : 'Instalar yt-dlp', async (e) => { e.target.disabled = true; try { toast('Descargando yt-dlp…'); const v = await invoke('ytdlp_install'); toast(`yt-dlp ${v} instalado`); drawYt(await invoke('ytdlp_status')); } catch (er) { toast(errMsg(er), true); } e.target.disabled = false; }, '', { dataset: { key: 'yt:install' } }),
-        y.path ? btn('Actualizar ahora', async (e) => { e.target.disabled = true; try { toast('Actualizando…'); const out = await invoke('ytdlp_update'); toast(out.split('\n').pop()); drawYt(await invoke('ytdlp_status')); } catch (er) { toast(errMsg(er), true); } e.target.disabled = false; }, '', { dataset: { key: 'yt:update' } }) : null) : null,
-    );
-  };
-  drawYt(yt);
-
   // --- Real-Debrid
   const rdBox = h('div', {}, h('p', { class: 'muted' }, 'Comprobando…'));
   const drawRd = (r) => {
@@ -1140,19 +1128,17 @@ async function renderSettings(_m, token) {
   setView(h('div', { class: 'page settings' },
     h('h1', {}, 'Ajustes'),
     h('section', { class: 'section' }, h('h2', {}, 'Configurar desde el móvil'),
-      h('p', { class: 'muted' }, 'Escanea un QR con el teléfono y escribe ahí las claves (TMDB, Real-Debrid, Trakt, resolutor) en vez de con el mando. El móvil tiene que estar en la misma red wifi.'),
+      h('p', { class: 'muted' }, 'Escanea un QR con el teléfono y escribe ahí las claves (TMDB, Real-Debrid, Trakt) en vez de con el mando. El móvil tiene que estar en la misma red wifi.'),
       h('div', { class: 'row-btns', style: { margin: '10px 0' } }, btn('Abrir configuración en el móvil', () => phoneSetup(), 'accent', { dataset: { key: 'set:phone' } }))),
     h('section', { class: 'section' }, h('h2', {}, 'Reproducción'),
       choice(s, 'preferred_lang', 'Idioma preferido', [['JAP', 'Japonés subtitulado'], ['LAT', 'Español latino']]),
-      choice(s, 'resolve_mode', 'Cómo obtener el vídeo', [['auto', 'Automático (recomendado)'], ['ytdlp', 'Sólo yt-dlp'], ['native', 'Sólo extractores internos'], ['remote', 'Sólo resolutor remoto'], ['embed', 'Reproductor web del servidor']],
-        'Automático: extractores internos para los reproductores de jkanime y yt-dlp para el resto.'),
+      choice(s, 'resolve_mode', 'Cómo obtener el vídeo', [['auto', 'Scrapers propios (recomendado)'], ['embed', 'Reproductor web del servidor']],
+        'Scrapers propios: cada servidor tiene el suyo (ver «Servidores de vídeo soportados»).'),
       toggle(s, 'autoplay_next', 'Reproducir el siguiente episodio automáticamente'),
       info.platform === 'android' ? toggle(s, 'native_player', 'Reproductor nativo (ExoPlayer)', 'Recomendado en Android TV: va más fluido y gestiona él mismo el colchón. Si un vídeo falla, se prueba el reproductor integrado.') : null,
       toggle(s, 'skip_intro', 'Botón «Saltar intro» y «Saltar resumen»', 'Tiempos de AniSkip (específica de anime, por MyAnimeList) y, si no tiene el episodio, de IntroDB. En los créditos aparece el siguiente episodio.'),
       toggle(s, 'skip_intro_auto', 'Saltar la intro y el resumen automáticamente'),
-      choice(s, 'watched_threshold', 'Marcar como visto al llegar al', [[70, '70 %'], [80, '80 %'], [85, '85 %'], [90, '90 %'], [95, '95 %']]),
-      text(s, 'remote_resolver_url', 'Resolutor remoto (URL)', 'Ej.: http://192.168.1.20:7878 — el programa ani-resolver en tu PC ejecuta yt-dlp para la TV.', 'url'),
-      text(s, 'remote_resolver_token', 'Token del resolutor', 'Opcional, si arrancaste ani-resolver con --token.', 'password')),
+      choice(s, 'watched_threshold', 'Marcar como visto al llegar al', [[70, '70 %'], [80, '80 %'], [85, '85 %'], [90, '90 %'], [95, '95 %']])),
     h('section', { class: 'section' }, h('h2', {}, 'Real-Debrid (opcional)'),
       h('p', { class: 'muted' }, 'Si está activo y vinculado, el reproductor prueba primero todos los servidores a través de Real-Debrid (verás «Abriendo con Real-Debrid: servidor …»). Si ninguno funciona, vuelve a probarlos sin Real-Debrid.'),
       toggle(s, 'realdebrid_enabled', 'Usar Real-Debrid para reproducir'),
@@ -1174,10 +1160,6 @@ async function renderSettings(_m, token) {
     h('section', { class: 'section' }, h('h2', {}, 'Fichas de episodios (TMDB)'),
       h('p', { class: 'muted' }, 'Con una clave gratuita de themoviedb.org (Ajustes → API) cada episodio muestra su captura y la sinopsis en español. Sin ella se usan los títulos y sinopsis de Trakt.'),
       text(s, 'tmdb_api_key', 'Clave API o token de TMDB', null, 'password')),
-    h('section', { class: 'section' }, h('h2', {}, 'yt-dlp'),
-      ytBox,
-      toggle(s, 'ytdlp_auto_update', 'Instalar y actualizar automáticamente', 'Se comprueba una vez al día al abrir la app.'),
-      info.ytdlp_supported ? text(s, 'ytdlp_path', 'Ruta personalizada', 'Déjalo vacío para usar el que instala la app.') : null),
     h('section', { class: 'section' }, h('h2', {}, 'Scraper de jkanime'),
       field('Definición', scraperInfo),
       toggle(s, 'scraper_auto_update', 'Buscar actualizaciones del scraper', 'Si jkanime cambia, basta con actualizar scraper/jkanime.json en el repositorio.'),
@@ -1186,7 +1168,7 @@ async function renderSettings(_m, token) {
         btn('Buscar actualización', async () => { try { toast(await invoke('scraper_update')); const i = await invoke('app_info'); scraperInfo.textContent = `versión ${i.scraper_version} (${i.scraper_source})`; state.homeAt = 0; drawHosts(); } catch (e) { toast(errMsg(e), true); } }, '', { dataset: { key: 'scr:update' } }),
         btn('Restaurar el de fábrica', async () => { await invoke('scraper_reset'); const i = await invoke('app_info'); scraperInfo.textContent = `versión ${i.scraper_version} (${i.scraper_source})`; drawHosts(); toast('Restaurado'); }, '', { dataset: { key: 'scr:reset' } }))),
     h('section', { class: 'section' }, h('h2', {}, 'Servidores de vídeo soportados'),
-      h('p', { class: 'muted' }, 'Cada servidor tiene su propio scraper y se actualiza junto con el de jkanime. Los demás servidores se intentan con yt-dlp, el resolutor remoto o un extractor genérico.'),
+      h('p', { class: 'muted' }, 'Cada servidor tiene su propio scraper y se actualiza junto con el de jkanime. Los demás se intentan con un extractor genérico.'),
       info.data_dir ? h('p', { class: 'muted' }, `Archivos editables: ${info.data_dir}${info.data_dir.includes('\\') ? '\\' : '/'}scraper (jkanime.json y hosts${info.data_dir.includes('\\') ? '\\' : '/'}*.json). Si los editas, se usan en lugar de los incluidos.`) : null,
       hostsBox),
     h('section', { class: 'section' }, h('h2', {}, 'Acerca de'),
@@ -1412,7 +1394,7 @@ const player = {
 
   /**
    * Fase 1: si Real-Debrid está activo, todos los servidores por Real-Debrid.
-   * Fase 2: todos los servidores sin Real-Debrid (yt-dlp, nativo, remoto).
+   * Fase 2: todos los servidores sin Real-Debrid (scrapers propios).
    * Los que sólo ofrecen su reproductor web (embed) quedan para el final.
    */
   async tryServers(from, session, single = false) {
@@ -1453,7 +1435,7 @@ const player = {
       if (session !== this.session) return;
       this.status(`Abriendo servidor ${label(s)}…`);
       try {
-        const r = await invoke('resolve', { url: s.url, slug: this.slug, episode: this.ep, rd: false });
+        const r = await invoke('resolve', { url: s.url, slug: this.slug, episode: this.ep, rd: false, server: s.name });
         if (session !== this.session) return;
         if (r.kind === 'embed') {
           this.log(`${label(s)}: sólo reproductor web. ${r.via.replace(/^embed\s*/, '')}`, 'err');
@@ -1798,7 +1780,7 @@ const player = {
       const fmt = (sg) => `${fmtTime(sg.start)}–${sg.end > 0 ? fmtTime(sg.end) : 'final'}`;
       const parts = [['intro', 'intro'], ['recap', 'resumen'], ['outro', 'créditos']].filter(([k]) => r[k]).map(([k, n]) => `${n} ${fmt(r[k])}`);
       const where = r.source === 'AniSkip' ? `AniSkip (ep. ${r.episode})` : `IntroDB (T${r.season ?? '-'}E${r.episode ?? '-'})`;
-      this.log(parts.length ? `${where}: ${parts.join(' · ')}` : `Saltar intro: sin datos en AniSkip ni en IntroDB para este episodio`);
+      this.log(parts.length ? `${where}: ${parts.join(' · ')}` : `Saltar intro: AniSkip: ${r.aniskip || 'sin datos'} · IntroDB: sin tiempos para T${r.season ?? '-'}E${r.episode ?? '-'}`);
       this.skip = r;
     } catch (e) {
       if (session === this.session) this.log(`Saltar intro: ${errMsg(e)}`, 'err');

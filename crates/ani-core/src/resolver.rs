@@ -1,19 +1,17 @@
 //! Resolución de enlaces de servidores a streams reproducibles.
 //!
-//! Orden por defecto ("auto"):
-//! 1. Reproductores propios de jkanime: extractor nativo.
-//! 2. Resto de hosts: yt-dlp (si está disponible), resolutor remoto (si está
-//!    configurado; útil en Android) y extractor nativo genérico.
-//! 3. Real-Debrid va aparte (`resolve_rd`): el reproductor lo prueba primero
-//!    con todos los servidores y después recurre a este orden.
-//! 4. Si todo falla se devuelve un stream `Embed` para mostrar el reproductor
-//!    del host en un iframe.
+//! 1. Real-Debrid va aparte (`resolve_rd`): el reproductor lo prueba primero
+//!    con todos los servidores.
+//! 2. Nozomi (jkanime) con su extractor propio; el resto con el scraper de su
+//!    servidor (`hosts`, archivos JSON actualizables) y, si falla, el
+//!    extractor genérico.
+//! 3. Si todo falla se devuelve un stream `Embed` para mostrar el reproductor
+//!    del servidor en un iframe.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::sync::LazyLock;
 
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{anyhow, bail, Result};
 use base64::Engine;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -21,25 +19,22 @@ use serde_json::Value;
 
 use crate::http::USER_AGENT;
 use crate::models::{Stream, StreamKind};
-use crate::{unpacker, ytdlp};
+use crate::unpacker;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum ResolveMode {
+    /// (Los antiguos «ytdlp» y «remote» pasan a automático.)
     #[default]
+    #[serde(alias = "ytdlp", alias = "remote")]
     Auto,
-    Ytdlp,
     Native,
-    Remote,
     Embed,
 }
 
 #[derive(Clone, Default)]
 pub struct ResolverConfig {
     pub mode: ResolveMode,
-    pub ytdlp: Option<PathBuf>,
-    pub remote_url: Option<String>,
-    pub remote_token: Option<String>,
     pub jk_base: String,
     /// Marcadores de URL de los reproductores propios de la web (del scraper JSON).
     pub own_markers: Vec<String>,
@@ -70,64 +65,28 @@ impl ResolverConfig {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum Step {
-    Native,
-    Ytdlp,
-    Remote,
-}
-
-pub async fn resolve(client: &reqwest::Client, cfg: &ResolverConfig, url: &str, referer: Option<&str>) -> Result<Stream> {
+pub async fn resolve(client: &reqwest::Client, cfg: &ResolverConfig, url: &str, referer: Option<&str>, server: Option<&str>) -> Result<Stream> {
     let referer = referer.map(str::to_string).unwrap_or_else(|| format!("{}/", cfg.jk_base));
-    let has_remote = cfg.remote_url.as_deref().map(|r| !r.trim().is_empty()).unwrap_or(false);
-    let steps: Vec<Step> = match cfg.mode {
-        ResolveMode::Embed => vec![],
-        ResolveMode::Native => vec![Step::Native],
-        ResolveMode::Ytdlp => vec![Step::Ytdlp],
-        ResolveMode::Remote => vec![Step::Remote],
-        ResolveMode::Auto => {
-            let mut s = Vec::new();
-            // Reproductores de jkanime y servidores con scraper propio: primero el nativo.
-            if cfg.is_own_player(url) || crate::hosts::find(&cfg.hosts, url).is_some() {
-                s.push(Step::Native);
+    let error = if cfg.mode == ResolveMode::Embed {
+        None
+    } else {
+        match native(client, url, &referer, cfg, server).await {
+            Ok(s) if !s.url.is_empty() => return Ok(s),
+            Ok(_) => Some("vacío".to_string()),
+            Err(e) => {
+                tracing::info!("no se pudo resolver {url}: {e:#}");
+                Some(format!("{e:#}"))
             }
-            if cfg.ytdlp.is_some() {
-                s.push(Step::Ytdlp);
-            }
-            if has_remote {
-                s.push(Step::Remote);
-            }
-            if !s.contains(&Step::Native) {
-                s.push(Step::Native);
-            }
-            s
         }
     };
-
-    let mut errors = Vec::new();
-    for step in steps {
-        let r = match step {
-            Step::Native => native(client, url, &referer, cfg).await,
-            Step::Ytdlp => match &cfg.ytdlp {
-                Some(bin) => ytdlp::resolve(bin, url, Some(&referer)).await,
-                None => Err(anyhow!("yt-dlp no está instalado")),
-            },
-            Step::Remote => remote(client, cfg, url, &referer).await,
-        };
-        match r {
-            Ok(s) if !s.url.is_empty() => return Ok(s),
-            Ok(_) => errors.push(format!("{step:?}: vacío")),
-            Err(e) => {
-                tracing::info!("resolver {step:?} falló para {url}: {e:#}");
-                errors.push(format!("{step:?}: {e}"));
-            }
-        }
-    }
     Ok(Stream {
         url: url.to_string(),
         kind: StreamKind::Embed,
         headers: HashMap::new(),
-        via: if errors.is_empty() { "embed".into() } else { format!("embed ({})", errors.join(" | ")) },
+        via: match error {
+            Some(e) => format!("embed ({e})"),
+            None => "embed".into(),
+        },
         title: None,
     })
 }
@@ -144,23 +103,6 @@ pub async fn resolve_rd(cfg: &ResolverConfig, url: &str) -> Result<Stream> {
         bail!("{host} no es compatible con Real-Debrid");
     }
     rd.unrestrict(&link).await
-}
-
-async fn remote(client: &reqwest::Client, cfg: &ResolverConfig, url: &str, referer: &str) -> Result<Stream> {
-    let base = cfg.remote_url.as_deref().map(|s| s.trim().trim_end_matches('/')).filter(|s| !s.is_empty()).ok_or_else(|| anyhow!("sin resolutor remoto"))?;
-    let mut req = client.get(format!("{base}/resolve")).query(&[("url", url), ("referer", referer)]);
-    if let Some(t) = cfg.remote_token.as_deref().filter(|t| !t.is_empty()) {
-        req = req.bearer_auth(t);
-    }
-    let resp = req.send().await.context("no se pudo contactar con el resolutor remoto")?;
-    if !resp.status().is_success() {
-        let status = resp.status();
-        let body = resp.text().await.unwrap_or_default();
-        bail!("resolutor remoto {status}: {body}");
-    }
-    let mut s: Stream = resp.json().await?;
-    s.via = "remoto".into();
-    Ok(s)
 }
 
 // ====================================================================== nativos
@@ -207,12 +149,12 @@ async fn fetch(client: &reqwest::Client, url: &str, referer: &str) -> Result<(St
     Ok((final_url, headers, body))
 }
 
-pub async fn native(client: &reqwest::Client, url: &str, referer: &str, cfg: &ResolverConfig) -> Result<Stream> {
+pub async fn native(client: &reqwest::Client, url: &str, referer: &str, cfg: &ResolverConfig, server: Option<&str>) -> Result<Stream> {
     let l = url.to_lowercase();
-    if l.contains("um2.php") || l.contains("nozomi") {
+    if l.contains("um2.php") || l.contains("/um2") || l.contains("nozomi") {
         return nozomi(client, url, cfg).await;
     }
-    if let Some(def) = crate::hosts::find(&cfg.hosts, url) {
+    if let Some(def) = crate::hosts::find_for(&cfg.hosts, url, server) {
         match crate::hosts::extract(client, def, url, referer).await {
             Ok(s) => return Ok(s),
             Err(e) => {

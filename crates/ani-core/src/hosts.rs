@@ -1,5 +1,5 @@
 //! Scrapers de los servidores de vídeo (VOE, Streamwish, Filemoon…).
-//! Los reproductores propios de jkanime (Desu, Magi, Nozomi) van aparte, en `resolver`.
+//! Nozomi (jkanime) va aparte, en `resolver`, porque necesita un POST encadenado.
 //!
 //! Igual que el de jkanime, cada servidor se describe en su propio archivo JSON
 //! (`scraper/hosts/<nombre>.json`) que la app actualiza sola desde el
@@ -29,6 +29,7 @@ use crate::models::{Stream, StreamKind};
 
 /// Archivos incluidos en la app (los de `scraper/hosts`).
 pub const EMBEDDED: &[(&str, &str)] = &[
+    ("jkanime", include_str!("../../../scraper/hosts/jkanime.json")),
     ("voe", include_str!("../../../scraper/hosts/voe.json")),
     ("streamwish", include_str!("../../../scraper/hosts/streamwish.json")),
     ("filemoon", include_str!("../../../scraper/hosts/filemoon.json")),
@@ -55,6 +56,9 @@ pub struct HostDef {
     /// Trozos de la ruta que también deben aparecer (p. ej. «jkplayer»).
     #[serde(default)]
     pub paths: Vec<String>,
+    /// Nombres con los que jkanime muestra el servidor (si el dominio es nuevo).
+    #[serde(default)]
+    pub names: Vec<String>,
     /// Cambios en la URL antes de empezar: [["/f/", "/e/"], …].
     #[serde(default)]
     pub rewrite: Vec<(String, String)>,
@@ -190,8 +194,19 @@ pub fn merge(base: Vec<HostDef>, extra: Vec<HostDef>) -> Vec<HostDef> {
     out
 }
 
+/// Scraper para la URL; si el dominio no es conocido, por el nombre del servidor.
 pub fn find<'a>(defs: &'a [HostDef], url: &str) -> Option<&'a HostDef> {
-    defs.iter().find(|d| d.matches(url))
+    find_for(defs, url, None)
+}
+
+pub fn find_for<'a>(defs: &'a [HostDef], url: &str, server: Option<&str>) -> Option<&'a HostDef> {
+    defs.iter().find(|d| d.matches(url)).or_else(|| {
+        let n = server?.trim().to_lowercase();
+        if n.is_empty() {
+            return None;
+        }
+        defs.iter().find(|d| d.names.iter().any(|x| n.contains(&x.to_lowercase())))
+    })
 }
 
 // ====================================================================== motor
@@ -324,7 +339,10 @@ fn run<'a>(client: &'a reqwest::Client, ops: &'a [Op], vars: &'a mut Vars) -> st
                     let resp = req.send().await.with_context(|| format!("no se pudo abrir {}", origin_of(&u)))?;
                     let status = resp.status();
                     let final_url = resp.url().to_string();
-                    let body = resp.text().await.unwrap_or_default();
+                    let ctype = resp.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").to_lowercase();
+                    vars.insert(format!("{into}_type"), ctype.clone());
+                    // Si ya es el vídeo, no se descarga.
+                    let body = if ctype.starts_with("video/") || ctype.contains("octet-stream") { String::new() } else { resp.text().await.unwrap_or_default() };
                     if !status.is_success() {
                         bail!("{} respondió {status}", origin_of(&final_url));
                     }
@@ -423,7 +441,35 @@ pub async fn extract(client: &reqwest::Client, def: &HostDef, url: &str, referer
     for (k, v) in &def.result.headers {
         headers.insert(k.clone(), fill(v, &vars));
     }
-    Ok(Stream { url: video, kind, headers, via: format!("scraper {}", def.name), title: None })
+    let s = Stream { url: video, kind, headers, via: format!("scraper {}", def.name), title: None };
+    probe(client, &s).await.map_err(|e| anyhow!("{}: el enlace obtenido no sirve: {e:#}", def.name))?;
+    Ok(s)
+}
+
+/// Comprueba que la URL es de verdad un vídeo o una lista HLS (y no una página).
+pub async fn probe(client: &reqwest::Client, s: &Stream) -> Result<()> {
+    let mut req = client.get(&s.url).timeout(std::time::Duration::from_secs(15));
+    for (k, v) in &s.headers {
+        req = req.header(k.as_str(), v.as_str());
+    }
+    if s.kind != StreamKind::Hls {
+        req = req.header("Range", "bytes=0-1");
+    }
+    let resp = req.send().await.context("no responde")?;
+    let status = resp.status();
+    if !status.is_success() {
+        bail!("responde {status}");
+    }
+    let ctype = resp.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").to_lowercase();
+    if s.kind == StreamKind::Hls {
+        let body = resp.text().await.unwrap_or_default();
+        if !body.trim_start().starts_with("#EXTM3U") {
+            bail!("no es una lista HLS ({})", if ctype.is_empty() { "sin tipo".into() } else { ctype });
+        }
+    } else if ctype.starts_with("text/html") || ctype.starts_with("application/json") {
+        bail!("devuelve una página ({ctype}), no un vídeo");
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -448,7 +494,8 @@ mod tests {
         assert_eq!(name("https://voe.sx/e/abc").as_deref(), Some("VOE"));
         assert_eq!(name("https://streamwish.to/e/abc").as_deref(), Some("Streamwish"));
         assert_eq!(name("https://www.mp4upload.com/embed-abc.html").as_deref(), Some("Mp4upload"));
-        assert_eq!(name("https://jkanime.net/jkplayer/um?e=abc"), None);
+        assert_eq!(name("https://jkanime.net/jkplayer/um?e=abc").as_deref(), Some("jkanime"));
+        assert_eq!(find_for(&defs, "https://hgcloud.to/e/x", Some("Streamwish")).map(|d| d.name.as_str()), Some("Streamwish"));
         assert_eq!(name("https://jkanime.net/dandadan/1/"), None);
         assert_eq!(name("https://ok.ru/videoembed/123").as_deref(), Some("Ok.ru"));
         assert_eq!(name("https://mega.nz/embed/abc"), None);

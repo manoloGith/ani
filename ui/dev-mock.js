@@ -12,7 +12,7 @@
   const all = NAMES.map((n, i) => card(n, i));
   const store = JSON.parse(localStorage.getItem('ani-mock') || '{"list":[],"progress":{},"links":{}}');
   const persist = () => localStorage.setItem('ani-mock', JSON.stringify(store));
-  let settings = { ytdlp_path: null, ytdlp_auto_update: true, resolve_mode: 'auto', remote_resolver_url: '', remote_resolver_token: '', preferred_lang: 'JAP', autoplay_next: true, watched_threshold: 85, scraper_update_url: 'https://raw.githubusercontent.com/manoloGith/ani/main/scraper/jkanime.json', scraper_auto_update: true, trakt: { client_id: 'demo', client_secret: 'demo', scrobble: true, sync_watched: true } };
+  let settings = { resolve_mode: 'auto', preferred_lang: 'JAP', autoplay_next: true, watched_threshold: 85, scraper_update_url: 'https://raw.githubusercontent.com/manoloGith/ani/HEAD/scraper/jkanime.json', scraper_auto_update: true, trakt: { client_id: 'demo', client_secret: 'demo', scrobble: true, sync_watched: true } };
   const delay = (v, ms = 150) => new Promise((r) => setTimeout(() => r(structuredClone(v)), ms));
   const cont = () => Object.values(store.progress).sort((a, b) => b.updated - a.updated).map((p) => {
     const e = p.episodes[p.last_episode];
@@ -32,7 +32,7 @@
       featured: all.slice(8, 18), airing: all.slice(2, 14), popular: all.slice(5, 20).reverse(), upcoming: all.slice(12, 20).map((c) => ({ ...c, status: 'Por estrenar' })), errors: [],
     }),
     home_local: () => ({ continue_watching: cont(), started: cont().slice(0, 1), my_list: store.list }),
-    trakt_sync_list: () => 0, hosts_list: () => ['VOE','Streamwish','Filemoon','VidHide','Mp4upload','Streamtape','Doodstream','Mixdrop','Ok.ru','Mediafire'].map((name, i) => ({ name, version: i === 0 ? 2 : 1, updated: i === 0 })), trakt_sync_started: () => null,
+    trakt_sync_list: () => 0, hosts_list: () => ['jkanime','VOE','Streamwish','Filemoon','VidHide','Mp4upload','Streamtape','Doodstream','Mixdrop','Ok.ru','Mediafire'].map((name, i) => ({ name, version: i === 0 ? 2 : 1, updated: i === 0 })), trakt_sync_started: () => null,
     directory: ({ page }) => ({ items: all.map((c, i) => ({ ...c, slug: c.slug + (page > 1 ? '-' + page : ''), image: poster(c.title, i + page) })), has_next: page < 3 }),
     search: ({ query }) => ({ items: all.filter((c) => c.title.toLowerCase().includes(query.toLowerCase())), has_next: false }),
     anime: ({ slug: s }) => {
@@ -44,7 +44,7 @@
     resolve: async ({ rd }) => {
       await new Promise((r) => setTimeout(r, 400));
       if (rd) throw 'streamwish.to no es compatible con Real-Debrid';
-      return { url: 'test.mp4', path: '', kind: 'mp4', via: 'yt-dlp', original: 'test.mp4' };
+      return { url: 'test.mp4', path: '', kind: 'mp4', via: 'scraper VOE', original: 'test.mp4' };
     },
     rd_enabled: () => true,
     native_play: async () => { await new Promise((r) => setTimeout(r, 800)); return { action: 'back', position: 600, duration: 1420 }; },

@@ -15,7 +15,6 @@ use ani_core::scraper_def::{self, ScraperDef};
 use ani_core::setup_server::{self, SetupServer};
 use ani_core::store::{AnimeProgress, ContinueItem, Settings, Store};
 use ani_core::trakt::{self, DeviceCode, MediaKind, PollResult, ScrobbleAction, Trakt, TraktLink};
-use ani_core::ytdlp;
 use serde::Serialize;
 use serde_json::{json, Value};
 use tauri::{Manager, State};
@@ -47,7 +46,6 @@ pub struct Core {
     scraper_source: RwLock<String>,
     /// Scrapers de los servidores de vídeo (incluidos + descargados).
     hosts: RwLock<Arc<Vec<ani_core::hosts::HostDef>>>,
-    ytdlp: RwLock<Option<PathBuf>>,
     device: Mutex<Option<DeviceCode>>,
     seasons_cache: Mutex<HashMap<String, Vec<SeasonInfo>>>,
     rd_device: Mutex<Option<RdDevice>>,
@@ -89,8 +87,6 @@ impl Core {
     async fn write_scraper_files(&self) {
         let dir = self.hosts_dir();
         let _ = tokio::fs::create_dir_all(&dir).await;
-        // Retirado: los reproductores de jkanime los resuelve el extractor propio.
-        let _ = tokio::fs::remove_file(dir.join("jkanime.json")).await;
         let older = |text: Option<String>, ver: u32| -> bool {
             text.and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|v| v.get("version").and_then(Value::as_u64)).map(|v| (v as u32) < ver).unwrap_or(true)
         };
@@ -117,7 +113,7 @@ impl Core {
         let mut extra = Vec::new();
         if let Ok(mut rd) = tokio::fs::read_dir(self.hosts_dir()).await {
             while let Ok(Some(e)) = rd.next_entry().await {
-                if e.path().file_name().is_some_and(|n| n == "index.json" || n == "jkanime.json") {
+                if e.path().file_name().is_some_and(|n| n == "index.json") {
                     continue;
                 }
                 if let Ok(t) = tokio::fs::read_to_string(e.path()).await {
@@ -162,9 +158,6 @@ impl Core {
         let mut cfg = ResolverConfig::from_def(jk.def());
         cfg.mode = s.resolve_mode;
         cfg.hosts = self.hosts.read().await.clone();
-        cfg.ytdlp = self.ytdlp.read().await.clone();
-        cfg.remote_url = Some(s.remote_resolver_url.clone()).filter(|u| !u.trim().is_empty());
-        cfg.remote_token = Some(s.remote_resolver_token.clone()).filter(|u| !u.trim().is_empty());
         if s.realdebrid_enabled {
             if let Some(rd) = self.rd_client().await {
                 let cached = self.rd_domains.lock().await.clone();
@@ -365,11 +358,11 @@ impl Core {
 
     /// Vínculo con Trakt del anime; si no existe se busca automáticamente
     /// (p. ej. al reproducir desde "Últimos episodios" sin abrir la ficha).
-    /// Segmentos de AniSkip; `None` si no tiene datos de ese episodio.
-    async fn aniskip(&self, slug: &str, episode: u32) -> Result<Option<Value>, String> {
+    /// Segmentos de AniSkip; el error explica por qué no hay (para el registro).
+    async fn aniskip(&self, slug: &str, episode: u32) -> Result<Value, String> {
         let key = format!("aniskip:{slug}:{episode}");
         if let Some(v) = self.skip_cache.lock().await.get(&key) {
-            return Ok((!v.is_null()).then(|| v.clone()));
+            return if v.get("error").is_some() { Err(v["error"].as_str().unwrap_or("").to_string()) } else { Ok(v.clone()) };
         }
         let mal = match self.store.read(|d| d.mal_ids.get(slug).copied()) {
             Some(id) => id,
@@ -378,22 +371,22 @@ impl Core {
                     d.progress.get(slug).map(|p| p.card.title.clone()).or_else(|| d.my_list.iter().find(|c| c.slug == slug).map(|c| c.title.clone()))
                 });
                 let title = title.filter(|t| !t.is_empty()).unwrap_or_else(|| slug.replace('-', " "));
-                let id = ani_core::aniskip::mal_id(&self.http, &meta::base_title(&title), slug).await.map_err(|e| format!("AniSkip: {e:#}"))?;
-                let Some(id) = id else { return Ok(None) };
+                let id = ani_core::aniskip::mal_id(&self.http, &meta::base_title(&title), slug).await.map_err(|e| format!("{e:#}"))?;
+                let Some(id) = id else { return Err(format!("«{title}» no está en MyAnimeList")) };
                 let _ = self.store.write(|d| {
                     d.mal_ids.insert(slug.to_string(), id);
                 });
                 id
             }
         };
-        let segs = ani_core::aniskip::segments(&self.http, mal, episode).await.map_err(|e| format!("AniSkip: {e:#}"))?;
+        let segs = ani_core::aniskip::segments(&self.http, mal, episode).await.map_err(|e| format!("{e:#}"))?;
         let v = if segs.intro.is_some() || segs.outro.is_some() || segs.recap.is_some() {
             json!({ "source": "AniSkip", "intro": segs.intro, "recap": segs.recap, "outro": segs.outro, "mal": mal, "episode": episode })
         } else {
-            Value::Null
+            json!({ "error": format!("sin tiempos para el episodio {episode} (MyAnimeList {mal})") })
         };
         self.skip_cache.lock().await.insert(key, v.clone());
-        Ok((!v.is_null()).then_some(v))
+        if v.get("error").is_some() { Err(v["error"].as_str().unwrap_or("").to_string()) } else { Ok(v) }
     }
 
     /// Guarda el progreso; si el episodio pasa a visto y `history`, lo añade al
@@ -745,33 +738,6 @@ impl Core {
         Ok(format!("ya tienes la última versión ({current}){hosts_msg}"))
     }
 
-    /// Localiza, instala y actualiza yt-dlp según los ajustes.
-    async fn init_ytdlp(&self) {
-        if !ytdlp::supported_on_this_platform() {
-            return;
-        }
-        let s = self.store.settings();
-        let mut bin = ytdlp::find(s.ytdlp_path.as_deref(), &self.data_dir);
-        if bin.is_none() && s.ytdlp_auto_update {
-            match ytdlp::download(&self.http, &self.data_dir).await {
-                Ok(p) => {
-                    let _ = self.store.write(|d| d.last_ytdlp_update = trakt::now());
-                    bin = Some(p);
-                }
-                Err(e) => tracing::warn!("no se pudo instalar yt-dlp: {e:#}"),
-            }
-        } else if let Some(b) = &bin {
-            let last = self.store.read(|d| d.last_ytdlp_update);
-            if s.ytdlp_auto_update && trakt::now() - last > 24 * 3600 {
-                match ytdlp::update(b).await {
-                    Ok(out) => tracing::info!("yt-dlp -U: {out}"),
-                    Err(e) => tracing::warn!("yt-dlp -U falló: {e:#}"),
-                }
-                let _ = self.store.write(|d| d.last_ytdlp_update = trakt::now());
-            }
-        }
-        *self.ytdlp.write().await = bin;
-    }
 }
 
 // ============================================================ información
@@ -780,7 +746,6 @@ impl Core {
 struct AppInfo {
     version: &'static str,
     platform: &'static str,
-    ytdlp_supported: bool,
     scraper_version: u32,
     scraper_source: String,
     base_url: String,
@@ -795,7 +760,6 @@ async fn app_info(st: AppState<'_>) -> Res<AppInfo> {
     Ok(AppInfo {
         version: env!("CARGO_PKG_VERSION"),
         platform: if cfg!(target_os = "android") { "android" } else if cfg!(windows) { "windows" } else if cfg!(target_os = "macos") { "macos" } else { "linux" },
-        ytdlp_supported: ytdlp::supported_on_this_platform(),
         scraper_version: jk.def().version,
         scraper_source: st.scraper_source.read().await.clone(),
         base_url: jk.base().to_string(),
@@ -992,7 +956,7 @@ struct Playable {
 
 /// Resuelve un servidor. Con `rd = true` sólo se usa Real-Debrid.
 #[tauri::command]
-async fn resolve(st: AppState<'_>, url: String, slug: Option<String>, episode: Option<u32>, rd: Option<bool>) -> Res<Playable> {
+async fn resolve(st: AppState<'_>, url: String, slug: Option<String>, episode: Option<u32>, rd: Option<bool>, server: Option<String>) -> Res<Playable> {
     let cfg = st.resolver_cfg().await;
     let stream = if rd.unwrap_or(false) {
         if cfg.realdebrid.is_none() {
@@ -1006,7 +970,7 @@ async fn resolve(st: AppState<'_>, url: String, slug: Option<String>, episode: O
             (Some(s), Some(e)) => Some(st.jk.read().await.episode_url(&s, e)),
             _ => None,
         };
-        resolver::resolve(&st.http, &cfg, &url, referer.as_deref()).await.map_err(|e| format!("{e:#}"))?
+        resolver::resolve(&st.http, &cfg, &url, referer.as_deref(), server.as_deref()).await.map_err(|e| format!("{e:#}"))?
     };
     if stream.kind == StreamKind::Embed {
         return Ok(Playable { url: stream.url.clone(), path: String::new(), kind: stream.kind, via: stream.via, original: stream.url, headers: stream.headers });
@@ -1023,15 +987,14 @@ async fn skip_segments(st: AppState<'_>, slug: String, episode: u32) -> Res<Valu
         return Ok(Value::Null);
     }
     // 1) AniSkip (por id de MyAnimeList, con el título original de jkanime).
-    let mut aniskip_err = None;
-    match st.aniskip(&slug, episode).await {
-        Ok(Some(v)) => return Ok(v),
-        Ok(None) => {}
-        Err(e) => aniskip_err = Some(e),
-    }
+    let aniskip_err = match st.aniskip(&slug, episode).await {
+        Ok(v) => return Ok(v),
+        Err(e) => e,
+    };
+    let fail = |introdb: &str| Ok(json!({ "error": format!("AniSkip: {aniskip_err} · IntroDB: {introdb}") }));
     // 2) IntroDB (por id de IMDb vía Trakt/TMDB).
     let Some(mut link) = st.link_or_auto(&slug).await else {
-        return Ok(json!({ "error": aniskip_err.unwrap_or_else(|| "sin datos en AniSkip y sin vincular con Trakt/TMDB".into()) }));
+        return fail("sin vincular con Trakt/TMDB");
     };
     if link.imdb.is_none() {
         let mut imdb = None;
@@ -1045,7 +1008,7 @@ async fn skip_segments(st: AppState<'_>, slug: String, episode: u32) -> Res<Valu
                 imdb = tm.imdb_id(id, link.kind == MediaKind::Movie).await.ok().flatten();
             }
         }
-        let Some(imdb) = imdb else { return Ok(json!({ "error": "no se encontró el id de IMDb" })) };
+        let Some(imdb) = imdb else { return fail("no se encontró el id de IMDb") };
         link.imdb = Some(imdb);
         let l = link.clone();
         let _ = st.store.write(|d| {
@@ -1062,7 +1025,7 @@ async fn skip_segments(st: AppState<'_>, slug: String, episode: u32) -> Res<Valu
         return Ok(v.clone());
     }
     let segs = ani_core::introdb::segments(&st.http, &imdb, season, number).await.map_err(|e| format!("{e:#}"))?;
-    let v = json!({ "source": "IntroDB", "intro": segs.intro, "recap": segs.recap, "outro": segs.outro, "imdb": imdb, "season": season, "episode": number });
+    let v = json!({ "source": "IntroDB", "intro": segs.intro, "recap": segs.recap, "outro": segs.outro, "imdb": imdb, "season": season, "episode": number, "aniskip": aniskip_err });
     st.skip_cache.lock().await.insert(key, v.clone());
     Ok(v)
 }
@@ -1222,45 +1185,8 @@ async fn get_settings(st: AppState<'_>) -> Res<Settings> {
 
 #[tauri::command]
 async fn save_settings(st: AppState<'_>, settings: Settings) -> Res<()> {
-    let path_changed = st.store.settings().ytdlp_path != settings.ytdlp_path;
     st.store.write(|d| d.settings = settings).map_err(e2s)?;
-    if path_changed {
-        let s = st.store.settings();
-        *st.ytdlp.write().await = ytdlp::find(s.ytdlp_path.as_deref(), &st.data_dir);
-    }
     Ok(())
-}
-
-#[tauri::command]
-async fn ytdlp_status(st: AppState<'_>) -> Res<Value> {
-    let bin = st.ytdlp.read().await.clone();
-    let version = match &bin {
-        Some(b) => ytdlp::version(b).await.ok(),
-        None => None,
-    };
-    let last = st.store.read(|d| d.last_ytdlp_update);
-    Ok(json!({
-        "supported": ytdlp::supported_on_this_platform(),
-        "path": bin.map(|b| b.display().to_string()),
-        "version": version,
-        "last_update": last,
-    }))
-}
-
-#[tauri::command]
-async fn ytdlp_install(st: AppState<'_>) -> Res<String> {
-    let p = ytdlp::download(&st.http, &st.data_dir).await.map_err(|e| format!("{e:#}"))?;
-    *st.ytdlp.write().await = Some(p.clone());
-    st.store.write(|d| d.last_ytdlp_update = trakt::now()).map_err(e2s)?;
-    Ok(ytdlp::version(&p).await.unwrap_or_default())
-}
-
-#[tauri::command]
-async fn ytdlp_update(st: AppState<'_>) -> Res<String> {
-    let bin = st.ytdlp.read().await.clone().ok_or("yt-dlp no está instalado")?;
-    let out = ytdlp::update(&bin).await.map_err(|e| format!("{e:#}"))?;
-    st.store.write(|d| d.last_ytdlp_update = trakt::now()).map_err(e2s)?;
-    Ok(out)
 }
 
 #[tauri::command]
@@ -1631,8 +1557,6 @@ async fn phone_setup_start(st: AppState<'_>) -> Res<Value> {
         setup_server::Field { key: "trakt_client_secret", label: "Trakt: Client Secret (opcional)", help: "Sólo si tu app de Trakt lo muestra.", link: None, is_set: !s.trakt.client_secret.is_empty() },
         setup_server::Field { key: "tmdb_api_key", label: "TMDB: API key o token de lectura", help: "Capturas y sinopsis de los episodios en español.", link: Some("https://www.themoviedb.org/settings/api"), is_set: !s.tmdb_api_key.is_empty() },
         setup_server::Field { key: "realdebrid_token", label: "Real-Debrid: token de API", help: "Alternativa a vincular con QR. Activa Real-Debrid al guardarlo.", link: Some("https://real-debrid.com/apitoken"), is_set: has_rd },
-        setup_server::Field { key: "remote_resolver_url", label: "Resolutor yt-dlp en el PC (URL)", help: "Para Android TV: p. ej. http://192.168.1.20:7878", link: None, is_set: !s.remote_resolver_url.is_empty() },
-        setup_server::Field { key: "remote_resolver_token", label: "Resolutor: token (opcional)", help: "El mismo que pasaste a ani-resolver con --token.", link: None, is_set: !s.remote_resolver_token.is_empty() },
     ];
     let core = st.inner().clone();
     let on_save: setup_server::OnSave = Arc::new(move |vals: HashMap<String, String>| {
@@ -1648,8 +1572,6 @@ async fn phone_setup_start(st: AppState<'_>) -> Res<Value> {
                         s.realdebrid_token = v.clone();
                         s.realdebrid_enabled = true;
                     }
-                    "remote_resolver_url" => s.remote_resolver_url = v.clone(),
-                    "remote_resolver_token" => s.remote_resolver_token = v.clone(),
                     _ => {}
                 }
             }
@@ -1782,7 +1704,6 @@ pub fn run() {
                 jk: RwLock::new(JkAnime::new(http.clone(), ScraperDef::embedded())),
                 scraper_source: RwLock::new("embebido".into()),
                 hosts: RwLock::new(Arc::new(ani_core::hosts::embedded())),
-                ytdlp: RwLock::new(None),
                 device: Mutex::new(None),
                 seasons_cache: Mutex::new(HashMap::new()),
                 rd_device: Mutex::new(None),
@@ -1807,7 +1728,6 @@ pub fn run() {
                 if let Err(e) = c.init_scraper(false).await {
                     tracing::warn!("actualización del scraper: {e:#}");
                 }
-                c.init_ytdlp().await;
             });
             app.manage(core);
 
@@ -1838,9 +1758,6 @@ pub fn run() {
             remove_progress,
             get_settings,
             save_settings,
-            ytdlp_status,
-            ytdlp_install,
-            ytdlp_update,
             scraper_update,
             scraper_reset,
             trakt_status,

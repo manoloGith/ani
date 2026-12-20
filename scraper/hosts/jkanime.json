@@ -1,0 +1,112 @@
+{
+  "name": "jkanime",
+  "version": 2,
+  "domains": [
+    "jkanime.net"
+  ],
+  "paths": [
+    "/jkplayer/um",
+    "/um.php",
+    "/stream/jkmedia",
+    "/jk.php"
+  ],
+  "names": [
+    "desu",
+    "magi"
+  ],
+  "steps": [
+    {
+      "op": "fetch"
+    },
+    {
+      "op": "try",
+      "alternatives": [
+        [
+          {
+            "op": "find",
+            "regex": "^(video/)",
+            "from": "page_type",
+            "into": [
+              "t"
+            ]
+          },
+          {
+            "op": "set",
+            "var": "video",
+            "value": "{page_url}"
+          }
+        ],
+        [
+          {
+            "op": "find",
+            "regex": "new DPlayer\\(\\{[\\s\\S]*?url\\s*:\\s*['\"]([^'\"]+)['\"]",
+            "into": [
+              "video"
+            ]
+          },
+          {
+            "op": "decode",
+            "var": "video",
+            "steps": [
+              "absolute"
+            ]
+          }
+        ],
+        [
+          {
+            "op": "find",
+            "regex": "<source[^>]+src=['\"]([^'\"]+\\.m3u8[^'\"]*)['\"]",
+            "into": [
+              "video"
+            ]
+          },
+          {
+            "op": "decode",
+            "var": "video",
+            "steps": [
+              "absolute"
+            ]
+          }
+        ],
+        [
+          {
+            "op": "find",
+            "regex": "<source[^>]+src=['\"]([^'\"]+)['\"]",
+            "into": [
+              "video"
+            ]
+          },
+          {
+            "op": "decode",
+            "var": "video",
+            "steps": [
+              "absolute"
+            ]
+          }
+        ],
+        [
+          {
+            "op": "find",
+            "regex": "(?:file|src)\\s*:\\s*['\"](https?://[^'\"]+\\.(?:mp4|m3u8)[^'\"]*)['\"]",
+            "into": [
+              "video"
+            ]
+          }
+        ],
+        [
+          {
+            "op": "find",
+            "regex": "(https?:\\\\?/\\\\?/[^\"'\\s<>]+?\\.m3u8[^\"'\\s<>]*)",
+            "into": [
+              "video"
+            ]
+          }
+        ]
+      ]
+    }
+  ],
+  "result": {
+    "url": "{video}",
+    "referer": "https://jkanime.net/"
+  }
+}

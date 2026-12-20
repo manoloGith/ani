@@ -32,11 +32,7 @@ impl Default for TraktSettings {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
-    pub ytdlp_path: Option<String>,
-    pub ytdlp_auto_update: bool,
     pub resolve_mode: ResolveMode,
-    pub remote_resolver_url: String,
-    pub remote_resolver_token: String,
     /// "JAP" o "LAT".
     pub preferred_lang: String,
     pub autoplay_next: bool,
@@ -64,11 +60,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            ytdlp_path: None,
-            ytdlp_auto_update: true,
             resolve_mode: ResolveMode::Auto,
-            remote_resolver_url: String::new(),
-            remote_resolver_token: String::new(),
             preferred_lang: "JAP".into(),
             autoplay_next: true,
             watched_threshold: 85.0,
@@ -117,7 +109,6 @@ pub struct Data {
     pub trakt_tokens: Option<TraktTokens>,
     pub realdebrid_auth: Option<crate::realdebrid::RdAuth>,
     /// Marcas de tiempo de tareas periódicas (actualizaciones).
-    pub last_ytdlp_update: i64,
     pub last_scraper_check: i64,
     /// Carátula conocida de cada anime (slug → URL), para "Últimos episodios".
     pub covers: HashMap<String, String>,
@@ -178,7 +169,6 @@ impl Store {
         field!(trakt_links);
         field!(trakt_tokens);
         field!(realdebrid_auth);
-        field!(last_ytdlp_update);
         field!(last_scraper_check);
         field!(covers);
         field!(trakt_synced);

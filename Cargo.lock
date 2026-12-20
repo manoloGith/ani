@@ -85,20 +85,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ani-resolver"
-version = "0.1.0"
-dependencies = [
- "ani-core",
- "anyhow",
- "axum",
- "serde",
- "serde_json",
- "tokio",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
 name = "anyhow"
 version = "1.0.105"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -304,7 +290,6 @@ dependencies = [
  "percent-encoding",
  "pin-project-lite",
  "serde_core",
- "serde_json",
  "serde_path_to_error",
  "serde_urlencoded",
  "sync_wrapper",

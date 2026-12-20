@@ -1,14 +1,67 @@
 {
   "name": "Doodstream",
-  "version": 1,
-  "domains": ["dood", "ds2play", "ds2video", "d0o0d", "do0od", "d000d", "dooood", "doods", "vidply", "all3do", "do7go", "doodcdn", "dsvplay", "playmogo", "vide0", "d-s.io", "myvidplay"],
-  "rewrite": [["/d/", "/e/"]],
-  "steps": [
-    { "op": "fetch" },
-    { "op": "find", "regex": "(/pass_md5/[^'\"]+)", "into": ["md5"] },
-    { "op": "find", "regex": "[?&]token=([a-zA-Z0-9]+)", "into": ["token"] },
-    { "op": "fetch", "url": "{origin}{md5}", "referer": "{page_url}", "into": "base" },
-    { "op": "set", "var": "video", "value": "{base}{rand:10}?token={token}&expiry={now_ms}" }
+  "version": 2,
+  "domains": [
+    "dood",
+    "ds2play",
+    "ds2video",
+    "d0o0d",
+    "do0od",
+    "d000d",
+    "dooood",
+    "doods",
+    "vidply",
+    "all3do",
+    "do7go",
+    "doodcdn",
+    "dsvplay",
+    "playmogo",
+    "vide0",
+    "d-s.io",
+    "myvidplay"
   ],
-  "result": { "url": "{video}", "kind": "mp4", "referer": "{origin}/" }
+  "names": [
+    "dood"
+  ],
+  "rewrite": [
+    [
+      "/d/",
+      "/e/"
+    ]
+  ],
+  "steps": [
+    {
+      "op": "fetch"
+    },
+    {
+      "op": "find",
+      "regex": "(/pass_md5/[^'\"]+)",
+      "into": [
+        "md5"
+      ]
+    },
+    {
+      "op": "find",
+      "regex": "[?&]token=([a-zA-Z0-9]+)",
+      "into": [
+        "token"
+      ]
+    },
+    {
+      "op": "fetch",
+      "url": "{origin}{md5}",
+      "referer": "{page_url}",
+      "into": "base"
+    },
+    {
+      "op": "set",
+      "var": "video",
+      "value": "{base}{rand:10}?token={token}&expiry={now_ms}"
+    }
+  ],
+  "result": {
+    "url": "{video}",
+    "kind": "mp4",
+    "referer": "{origin}/"
+  }
 }
