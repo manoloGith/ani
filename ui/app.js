@@ -1186,7 +1186,8 @@ async function renderSettings(_m, token) {
         btn('Buscar actualización', async () => { try { toast(await invoke('scraper_update')); const i = await invoke('app_info'); scraperInfo.textContent = `versión ${i.scraper_version} (${i.scraper_source})`; state.homeAt = 0; drawHosts(); } catch (e) { toast(errMsg(e), true); } }, '', { dataset: { key: 'scr:update' } }),
         btn('Restaurar el de fábrica', async () => { await invoke('scraper_reset'); const i = await invoke('app_info'); scraperInfo.textContent = `versión ${i.scraper_version} (${i.scraper_source})`; drawHosts(); toast('Restaurado'); }, '', { dataset: { key: 'scr:reset' } }))),
     h('section', { class: 'section' }, h('h2', {}, 'Servidores de vídeo soportados'),
-      h('p', { class: 'muted' }, 'Cada servidor tiene su propio scraper en scraper/hosts/ del repositorio y se actualiza junto con el de jkanime. Los demás servidores se intentan con yt-dlp, el resolutor remoto o un extractor genérico.'),
+      h('p', { class: 'muted' }, 'Cada servidor tiene su propio scraper y se actualiza junto con el de jkanime. Los demás servidores se intentan con yt-dlp, el resolutor remoto o un extractor genérico.'),
+      info.data_dir ? h('p', { class: 'muted' }, `Archivos editables: ${info.data_dir}${info.data_dir.includes('\\') ? '\\' : '/'}scraper (jkanime.json y hosts${info.data_dir.includes('\\') ? '\\' : '/'}*.json). Si los editas, se usan en lugar de los incluidos.`) : null,
       hostsBox),
     h('section', { class: 'section' }, h('h2', {}, 'Acerca de'),
       h('p', { class: 'muted' }, `Ani ${info.version} · ${info.platform} · fuente: ${info.base_url}`),
@@ -1427,6 +1428,7 @@ const player = {
 
     if (rd) {
       this.log(`Real-Debrid activo: probando ${list.length} servidor(es) por Real-Debrid.`, 'rd');
+      const unsupported = [];
       for (const s of list) {
         if (session !== this.session) return;
         this.status(`Abriendo con Real-Debrid: servidor ${label(s)}…`);
@@ -1436,9 +1438,13 @@ const player = {
           this.log(`Real-Debrid · ${label(s)}: enlace obtenido (${r.kind}).`, 'rd');
           if (await this.load(r, session, `Real-Debrid · ${label(s)}`)) { this.serverIdx = this.servers.indexOf(s); this.via = r.via; return; }
         } catch (e) {
-          this.log(`Real-Debrid · ${label(s)}: ${errMsg(e)}`, 'err');
+          // Los servidores que Real-Debrid no admite (p. ej. los de jkanime) se resumen en una línea.
+          const m = errMsg(e);
+          if (/no es compatible|no lo admite/i.test(m)) unsupported.push(s.name);
+          else this.log(`Real-Debrid · ${label(s)}: ${m}`, 'err');
         }
       }
+      if (unsupported.length) this.log(`Real-Debrid no admite: ${[...new Set(unsupported)].join(', ')}.`, 'rd');
       if (session !== this.session) return;
       this.log('Real-Debrid no pudo con ningún servidor; ahora sin Real-Debrid.', 'rd');
     }

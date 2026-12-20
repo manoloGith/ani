@@ -1,4 +1,5 @@
 //! Scrapers de los servidores de vídeo (VOE, Streamwish, Filemoon…).
+//! Los reproductores propios de jkanime (Desu, Magi, Nozomi) van aparte, en `resolver`.
 //!
 //! Igual que el de jkanime, cada servidor se describe en su propio archivo JSON
 //! (`scraper/hosts/<nombre>.json`) que la app actualiza sola desde el
@@ -28,7 +29,6 @@ use crate::models::{Stream, StreamKind};
 
 /// Archivos incluidos en la app (los de `scraper/hosts`).
 pub const EMBEDDED: &[(&str, &str)] = &[
-    ("jkanime", include_str!("../../../scraper/hosts/jkanime.json")),
     ("voe", include_str!("../../../scraper/hosts/voe.json")),
     ("streamwish", include_str!("../../../scraper/hosts/streamwish.json")),
     ("filemoon", include_str!("../../../scraper/hosts/filemoon.json")),
@@ -181,7 +181,8 @@ pub fn merge(base: Vec<HostDef>, extra: Vec<HostDef>) -> Vec<HostDef> {
     let mut out = base;
     for d in extra {
         match out.iter_mut().find(|x| x.name == d.name) {
-            Some(x) if d.version > x.version => *x = d,
+            // Igual versión también: así vale editar el archivo a mano.
+            Some(x) if d.version >= x.version => *x = d,
             Some(_) => {}
             None => out.push(d),
         }
@@ -447,7 +448,7 @@ mod tests {
         assert_eq!(name("https://voe.sx/e/abc").as_deref(), Some("VOE"));
         assert_eq!(name("https://streamwish.to/e/abc").as_deref(), Some("Streamwish"));
         assert_eq!(name("https://www.mp4upload.com/embed-abc.html").as_deref(), Some("Mp4upload"));
-        assert_eq!(name("https://jkanime.net/jkplayer/um?e=abc").as_deref(), Some("jkanime"));
+        assert_eq!(name("https://jkanime.net/jkplayer/um?e=abc"), None);
         assert_eq!(name("https://jkanime.net/dandadan/1/"), None);
         assert_eq!(name("https://ok.ru/videoembed/123").as_deref(), Some("Ok.ru"));
         assert_eq!(name("https://mega.nz/embed/abc"), None);

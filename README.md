@@ -14,7 +14,7 @@ App tipo Netflix para ver anime de [jkanime](https://jkanime.net), escrita en Ru
 - **yt-dlp:** se instala y se actualiza solo (una vez al día) en Windows.
 - **Real-Debrid (opcional):** si lo activas, se prueban primero todos los servidores a través de Real-Debrid y después sin él. El reproductor indica en todo momento qué está probando y guarda un registro de los intentos (botón *Registro*).
 - **Scraper actualizable:** URLs, selectores y regex de jkanime están en [`scraper/jkanime.json`](scraper/jkanime.json). Si la web cambia, se edita ese fichero y la app descarga la nueva versión sin reinstalar.
-- **Scrapers de servidores de vídeo:** cada servidor (jkanime Desu/Magi, VOE, Streamwish, Filemoon, VidHide, Mp4upload, Streamtape, Doodstream, Mixdrop, Ok.ru, Mediafire) tiene su propio archivo en [`scraper/hosts/`](scraper/hosts). Son listas de pasos (descargar, buscar con regex, decodificar base64/rot13/JSON, desempaquetar…) que la app descarga cuando sube la versión en `scraper/hosts/index.json`. La lista se ve en *Ajustes → Servidores de vídeo soportados*.
+- **Scrapers de servidores de vídeo:** cada servidor externo (VOE, Streamwish, Filemoon, VidHide, Mp4upload, Streamtape, Doodstream, Mixdrop, Ok.ru, Mediafire) tiene su propio archivo en [`scraper/hosts/`](scraper/hosts). Son listas de pasos (descargar, buscar con regex, decodificar base64/rot13/JSON, desempaquetar…) que la app descarga cuando sube la versión en `scraper/hosts/index.json`. La lista se ve en *Ajustes → Servidores de vídeo soportados*.
 
 ## Instalación
 

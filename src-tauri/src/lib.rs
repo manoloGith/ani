@@ -84,11 +84,42 @@ impl Core {
         self.data_dir.join("scraper").join("hosts")
     }
 
-    /// Carga los scrapers de servidores descargados (si son más nuevos).
+    /// Deja una copia visible y editable de los scrapers en `datos/scraper`
+    /// (jkanime.json y hosts/*.json) si aún no existe o es más antigua.
+    async fn write_scraper_files(&self) {
+        let dir = self.hosts_dir();
+        let _ = tokio::fs::create_dir_all(&dir).await;
+        // Retirado: los reproductores de jkanime los resuelve el extractor propio.
+        let _ = tokio::fs::remove_file(dir.join("jkanime.json")).await;
+        let older = |text: Option<String>, ver: u32| -> bool {
+            text.and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|v| v.get("version").and_then(Value::as_u64)).map(|v| (v as u32) < ver).unwrap_or(true)
+        };
+        let jk = self.scraper_path();
+        if older(tokio::fs::read_to_string(&jk).await.ok(), ScraperDef::embedded().version) {
+            let _ = tokio::fs::write(&jk, scraper_def::EMBEDDED_JSON).await;
+        }
+        for (file, text) in ani_core::hosts::EMBEDDED {
+            let p = dir.join(format!("{file}.json"));
+            let ver = ani_core::hosts::HostDef::parse(text).map(|d| d.version).unwrap_or(0);
+            if older(tokio::fs::read_to_string(&p).await.ok(), ver) {
+                let _ = tokio::fs::write(&p, text).await;
+            }
+        }
+        let idx = dir.join("index.json");
+        if tokio::fs::metadata(&idx).await.is_err() {
+            let _ = tokio::fs::write(&idx, ani_core::hosts::EMBEDDED_INDEX).await;
+        }
+    }
+
+    /// Carga los scrapers de servidores de `datos/scraper/hosts` (los editados
+    /// a mano o descargados; ganan si su versión es igual o mayor).
     async fn load_local_hosts(&self) {
         let mut extra = Vec::new();
         if let Ok(mut rd) = tokio::fs::read_dir(self.hosts_dir()).await {
             while let Ok(Some(e)) = rd.next_entry().await {
+                if e.path().file_name().is_some_and(|n| n == "index.json" || n == "jkanime.json") {
+                    continue;
+                }
                 if let Ok(t) = tokio::fs::read_to_string(e.path()).await {
                     match ani_core::hosts::HostDef::parse(&t) {
                         Ok(d) => extra.push(d),
@@ -1255,6 +1286,7 @@ async fn hosts_list(st: AppState<'_>) -> Res<Value> {
 async fn scraper_reset(st: AppState<'_>) -> Res<()> {
     let _ = tokio::fs::remove_file(st.scraper_path()).await;
     let _ = tokio::fs::remove_dir_all(st.hosts_dir()).await;
+    st.write_scraper_files().await;
     st.set_scraper(ScraperDef::embedded(), "embebido").await;
     st.load_local_hosts().await;
     Ok(())
@@ -1767,6 +1799,7 @@ pub fn run() {
                 data_dir,
             });
             // La definición local se carga ya; la comprobación remota y yt-dlp, en segundo plano.
+            tauri::async_runtime::block_on(core.write_scraper_files());
             tauri::async_runtime::block_on(core.load_local_scraper());
             tauri::async_runtime::block_on(core.load_local_hosts());
             let c = core.clone();
