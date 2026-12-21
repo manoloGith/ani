@@ -1123,6 +1123,27 @@ async function renderSettings(_m, token) {
   const drawHosts = () => invoke('hosts_list').then((list) => hostsBox.replaceChildren(...list.map((x) =>
     h('span', { class: 'chip', title: x.updated ? 'Actualizado desde el repositorio' : 'Incluido en la app' }, x.name, ' ', h('b', {}, `v${x.version}${x.updated ? ' ↑' : ''}`))))).catch(() => {});
   drawHosts();
+  // Cómo le va a cada servidor (orden de prueba y registro de fallos).
+  const statsBox = h('div', { class: 'srv-stats' }, h('p', { class: 'muted' }, 'Cargando…'));
+  const drawStats = () => invoke('server_stats').then((st) => {
+    const rows = st.servers.map((x) => h('div', { class: 'srv-row focusable', tabindex: 0, title: x.last_error || '' },
+      h('span', { class: 'srv-name' }, x.name),
+      h('span', { class: 'srv-bar' }, h('i', { style: { width: `${Math.round(x.score * 100)}%` } })),
+      h('span', { class: 'srv-num' }, `${Math.round(x.score * 100)} %`),
+      h('span', { class: 'muted' }, `${x.ok} bien · ${x.fail} ${x.fail === 1 ? 'fallo' : 'fallos'}${x.limited ? ` · ${x.limited} ${x.limited === 1 ? 'límite' : 'límites'}` : ''}${x.avg_ms > 0 ? ` · ${(x.avg_ms / 1000).toFixed(1)} s` : ''}`),
+      x.limited_now ? h('span', { class: 'badge' }, 'límite') : null));
+    statsBox.replaceChildren(
+      rows.length ? h('div', {}, ...rows) : h('p', { class: 'muted' }, 'Aún no hay datos: se irán guardando al ver episodios.'),
+      h('p', { class: 'muted' }, `Registro de fallos (${st.log_entries} ${st.log_entries === 1 ? 'entrada' : 'entradas'}): ${st.log_path}`),
+      h('div', { class: 'row-btns', style: { margin: '10px 0' } },
+        btn('Ver registro de fallos', async () => {
+          const t = await invoke('server_log');
+          const lines = t ? t.split('\n') : ['Sin fallos registrados.'];
+          openModal([h('h2', {}, 'Fallos de servidores'), h('ol', { class: 'log-list' }, lines.map((l) => h('li', { class: `focusable${l.includes('[FALLO]') ? ' err' : ''}`, tabindex: 0 }, l))), h('div', { class: 'row-btns' }, btn('Cerrar', () => closeModal(), 'primary', { 'data-autofocus': true }))]);
+        }, '', { dataset: { key: 'srv:log' } }),
+        btn('Borrar estadísticas', async () => { if (await confirmBox('¿Borrar las estadísticas y el registro de fallos de los servidores?', 'Borrar')) { await invoke('server_stats_reset'); drawStats(); } }, '', { dataset: { key: 'srv:reset' } })));
+  }).catch((e) => statsBox.replaceChildren(h('p', { class: 'muted' }, errMsg(e))));
+  drawStats();
 
   setView(h('div', { class: 'page settings' },
     h('h1', {}, 'Ajustes'),
@@ -1170,6 +1191,9 @@ async function renderSettings(_m, token) {
       h('p', { class: 'muted' }, 'Cada servidor tiene su propio scraper y se actualiza junto con el de jkanime. Los demás se intentan con un extractor genérico.'),
       info.data_dir ? h('p', { class: 'muted' }, `Archivos editables: ${info.data_dir}${info.data_dir.includes('\\') ? '\\' : '/'}scraper (jkanime.json y hosts${info.data_dir.includes('\\') ? '\\' : '/'}*.json). Si los editas, se usan en lugar de los incluidos.`) : null,
       hostsBox),
+    h('section', { class: 'section' }, h('h2', {}, 'Qué servidores funcionan mejor'),
+      h('p', { class: 'muted' }, 'La app apunta cada intento y prueba primero, dentro de tu idioma, los servidores que mejor han funcionado. Si uno avisa de un límite (de visionados o de ancho de banda) no se considera peor: sólo pasa al final durante 3 horas. Los fallos se guardan en un registro para mejorar los scrapers.'),
+      statsBox),
     h('section', { class: 'section' }, h('h2', {}, 'Acerca de'),
       h('p', { class: 'muted' }, `Ani ${info.version} · ${info.platform} · fuente: ${info.base_url}`),
       info.data_dir ? h('p', { class: 'muted' }, `Datos guardados en: ${info.data_dir}`) : null)));
@@ -1433,21 +1457,33 @@ const player = {
       this.log('Real-Debrid no pudo con ningún servidor; ahora sin Real-Debrid.', 'rd');
     }
 
+    // Cada intento se apunta: así se prueban antes los servidores que mejor
+    // funcionan y los fallos quedan en el registro para mejorar los scrapers.
+    const report = (s, ok, stage, mark, t0) => {
+      const error = ok ? null : this.logLines.slice(mark).filter((l) => l.cls === 'err').map((l) => l.msg).join(' | ');
+      invoke('server_report', { name: s.name, url: s.url, ok, error, stage, slug: this.slug, episode: this.ep, ms: Date.now() - t0 }).catch(() => {});
+    };
     for (const s of list) {
       if (session !== this.session) return;
       this.status(`Abriendo servidor ${label(s)}…`);
+      const mark = this.logLines.length;
+      const t0 = Date.now();
       try {
         const r = await invoke('resolve', { url: s.url, slug: this.slug, episode: this.ep, rd: false, server: s.name });
         if (session !== this.session) return;
         if (r.kind === 'embed') {
           this.log(`${label(s)}: sólo reproductor web. ${r.via.replace(/^embed\s*/, '')}`, 'err');
+          report(s, false, 'resolver', mark, t0);
           embeds.push([this.servers.indexOf(s), r]);
           continue;
         }
         this.log(`${label(s)}: enlace obtenido vía ${r.via} (${r.kind}).`);
-        if (await this.load(r, session, label(s))) { this.serverIdx = this.servers.indexOf(s); this.via = r.via; return; }
+        if (await this.load(r, session, label(s))) { report(s, true, 'reproducir', mark, t0); this.serverIdx = this.servers.indexOf(s); this.via = r.via; return; }
+        if (session !== this.session) return;
+        report(s, false, `reproducir (${r.via})`, mark, t0);
       } catch (e) {
         this.log(`${label(s)}: ${errMsg(e)}`, 'err');
+        if (session === this.session) report(s, false, 'resolver', mark, t0);
       }
     }
     if (session !== this.session) return;

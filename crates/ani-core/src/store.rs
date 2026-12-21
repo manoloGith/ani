@@ -117,6 +117,84 @@ pub struct Data {
     pub trakt_synced: HashMap<String, Vec<u64>>,
     /// Id de MyAnimeList de cada anime (slug → id), para AniSkip.
     pub mal_ids: HashMap<String, u64>,
+    /// Cómo le va a cada servidor de vídeo (clave: nombre del scraper o del servidor).
+    pub server_stats: HashMap<String, ServerStat>,
+}
+
+/// Historial de un servidor de vídeo. Los aciertos y fallos pesan menos con el
+/// tiempo (cada aviso nuevo multiplica los anteriores por 0,85), así que un
+/// servidor que mejora sube enseguida.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ServerStat {
+    pub ok: u32,
+    pub fail: u32,
+    /// Veces que dio «límite alcanzado» (no cuenta como fallo).
+    pub limited: u32,
+    pub ok_w: f64,
+    pub fail_w: f64,
+    /// Hasta cuándo (unix) se deja para el final por haber dado límite.
+    pub limited_until: i64,
+    /// Tiempo medio hasta empezar a reproducir (ms).
+    pub avg_ms: f64,
+    pub last_ok: i64,
+    pub last_fail: i64,
+    pub last_error: String,
+}
+
+impl ServerStat {
+    /// Probabilidad estimada de que funcione (0–1); sin datos, 0,5.
+    pub fn score(&self) -> f64 {
+        (self.ok_w + 1.0) / (self.ok_w + self.fail_w + 2.0)
+    }
+
+    pub fn is_limited(&self, now: i64) -> bool {
+        self.limited_until > now
+    }
+
+    pub fn record(&mut self, outcome: Outcome, ms: Option<f64>, error: &str, now: i64) {
+        const DECAY: f64 = 0.85;
+        match outcome {
+            Outcome::Ok => {
+                self.ok += 1;
+                self.ok_w = self.ok_w * DECAY + 1.0;
+                self.fail_w *= DECAY;
+                self.last_ok = now;
+                self.limited_until = 0;
+                if let Some(ms) = ms.filter(|m| m.is_finite() && *m > 0.0) {
+                    self.avg_ms = if self.avg_ms > 0.0 { self.avg_ms * 0.7 + ms * 0.3 } else { ms };
+                }
+            }
+            Outcome::Fail => {
+                self.fail += 1;
+                self.fail_w = self.fail_w * DECAY + 1.0;
+                self.ok_w *= DECAY;
+                self.last_fail = now;
+                self.last_error = error.chars().take(300).collect();
+            }
+            Outcome::Limited => {
+                self.limited += 1;
+                self.limited_until = now + 3 * 3600;
+                self.last_error = error.chars().take(300).collect();
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    Ok,
+    Fail,
+    Limited,
+}
+
+/// ¿El error es por un límite del servidor (cuota, ancho de banda, demasiadas
+/// peticiones) y no porque el scraper falle?
+pub fn is_limit_error(e: &str) -> bool {
+    let l = e.to_lowercase();
+    ["429", "too many", "limit", "límite", "quota", "cuota", "bandwidth", "exceeded", "excedido", "509", "max views", "daily", "traffic"]
+        .iter()
+        .any(|k| l.contains(k))
 }
 
 /// Elemento de "Seguir viendo".
@@ -173,6 +251,7 @@ impl Store {
         field!(covers);
         field!(trakt_synced);
         field!(mal_ids);
+        field!(server_stats);
         if let Some(serde_json::Value::Object(prog)) = map.get("progress") {
             for (k, v) in prog {
                 if let Ok(p) = serde_json::from_value::<AnimeProgress>(v.clone()) {
@@ -348,5 +427,36 @@ mod persist_tests {
         assert_eq!(st.settings().trakt.client_id, "abc");
         assert!(st.read(|d| d.progress.contains_key("frieren")));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// Fecha y hora local legible (para los registros).
+pub fn local_time() -> String {
+    chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string()
+}
+
+#[cfg(test)]
+mod server_stat_tests {
+    use super::*;
+
+    #[test]
+    fn scores_and_limits() {
+        let mut good = ServerStat::default();
+        let mut bad = ServerStat::default();
+        for _ in 0..5 {
+            good.record(Outcome::Ok, Some(2000.0), "", 100);
+            bad.record(Outcome::Fail, None, "no se encontró el vídeo", 100);
+        }
+        assert!(good.score() > 0.8 && bad.score() < 0.2);
+        // Un límite no lo empeora, sólo lo deja para el final un rato.
+        let before = good.score();
+        good.record(Outcome::Limited, None, "429 Too Many Requests", 1000);
+        assert_eq!(good.score(), before);
+        assert!(good.is_limited(1000 + 3600) && !good.is_limited(1000 + 4 * 3600));
+        // Si vuelve a funcionar, deja de estar limitado.
+        good.record(Outcome::Ok, None, "", 1100);
+        assert!(!good.is_limited(1200));
+        assert!(is_limit_error("Mp4upload respondió 509 Bandwidth Limit Exceeded"));
+        assert!(!is_limit_error("no se encontró el vídeo"));
     }
 }

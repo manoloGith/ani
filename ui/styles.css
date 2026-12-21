@@ -332,3 +332,13 @@ body.mark-mode .eprow { outline: 1px dashed #555; }
 .chips.recent:empty { display: none; }
 .chips.recent .chip::before { content: '↺ '; opacity: .7; }
 .back-btn { grid-column: 1 / -1; justify-self: start; margin-bottom: -6px; }
+
+/* Estadísticas de servidores */
+.srv-row { display: grid; grid-template-columns: 9em 8em 3.5em 1fr auto; gap: 12px; align-items: center; padding: 6px 8px; border-radius: 8px; }
+.srv-row:focus { outline: 2px solid var(--accent, #e50914); }
+.srv-name { font-weight: 600; }
+.srv-bar { height: 6px; background: rgba(255,255,255,.12); border-radius: 3px; overflow: hidden; }
+.srv-bar i { display: block; height: 100%; background: #2ecc71; }
+.srv-num { text-align: right; font-variant-numeric: tabular-nums; }
+.badge { font-size: .8em; padding: 2px 8px; border-radius: 10px; background: #8a6d1d; color: #fff; }
+@media (max-width: 720px) { .srv-row { grid-template-columns: 1fr auto; } .srv-row .muted, .srv-bar { grid-column: 1 / -1; } }

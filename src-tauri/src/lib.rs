@@ -78,6 +78,10 @@ impl Core {
         self.data_dir.join("scraper").join("jkanime.json")
     }
 
+    fn server_log_path(&self) -> PathBuf {
+        self.data_dir.join("registro").join("fallos-servidores.log")
+    }
+
     fn hosts_dir(&self) -> PathBuf {
         self.data_dir.join("scraper").join("hosts")
     }
@@ -938,9 +942,110 @@ async fn episode(st: AppState<'_>, slug: String, episode: u32) -> Res<EpisodeSer
     let jk = st.jk.read().await.clone();
     let mut eps = jk.episode_servers(&slug, episode).await.map_err(|e| format!("{e:#}"))?;
     let lang = st.store.settings().preferred_lang.to_uppercase();
-    // Idioma preferido primero, manteniendo el orden por calidad del scraper.
-    eps.servers.sort_by_key(|s| if s.lang.to_uppercase() == lang || s.lang.is_empty() { 0 } else { 1 });
+    // Idioma preferido primero; dentro de cada idioma, los servidores que mejor
+    // han funcionado (los que dieron «límite» hace poco, al final, sin
+    // considerarlos peores) y, a igualdad, los que empiezan antes.
+    let stats = st.store.read(|d| d.server_stats.clone());
+    let hosts = st.hosts.read().await.clone();
+    let now = trakt::now();
+    let key = |s: &ani_core::Server| -> (u8, u8, i64, i64) {
+        let l = if s.lang.to_uppercase() == lang || s.lang.is_empty() { 0 } else { 1 };
+        match stats.get(&server_key(&hosts, &s.name, &s.url)) {
+            Some(x) => (l, x.is_limited(now) as u8, -(x.score() * 1000.0) as i64, x.avg_ms as i64),
+            None => (l, 0, -500, 0),
+        }
+    };
+    eps.servers.sort_by_key(|s| key(s));
     Ok(eps)
+}
+
+/// Clave con la que se guardan las estadísticas de un servidor: el scraper que
+/// lo resuelve o, si no tiene, su nombre en jkanime.
+fn server_key(hosts: &[ani_core::hosts::HostDef], name: &str, url: &str) -> String {
+    let l = url.to_lowercase();
+    if l.contains("/um2") || l.contains("nozomi") {
+        return "Nozomi".into();
+    }
+    match ani_core::hosts::find_for(hosts, url, Some(name)) {
+        Some(d) if d.name == "jkanime" => name.trim().to_string(),
+        Some(d) => d.name.clone(),
+        None => name.trim().to_string(),
+    }
+}
+
+/// Resultado de probar un servidor (para ordenarlos y para el registro de fallos).
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn server_report(st: AppState<'_>, name: String, url: String, ok: bool, error: Option<String>, stage: Option<String>, slug: Option<String>, episode: Option<u32>, ms: Option<f64>) -> Res<String> {
+    let hosts = st.hosts.read().await.clone();
+    let key = server_key(&hosts, &name, &url);
+    let err = error.unwrap_or_default();
+    let outcome = if ok {
+        ani_core::store::Outcome::Ok
+    } else if ani_core::store::is_limit_error(&err) {
+        ani_core::store::Outcome::Limited
+    } else {
+        ani_core::store::Outcome::Fail
+    };
+    let now = trakt::now();
+    st.store.write(|d| d.server_stats.entry(key.clone()).or_default().record(outcome, ms, &err, now)).map_err(e2s)?;
+    if !ok {
+        // Registro de fallos para mejorar los scrapers.
+        let kind = if outcome == ani_core::store::Outcome::Limited { "LÍMITE" } else { "FALLO" };
+        let version = hosts.iter().find(|d| d.name == key).map(|d| format!(" v{}", d.version)).unwrap_or_default();
+        let line = format!(
+            "{} [{kind}] {key}{version} · servidor «{name}» · {} · {} ep. {}\n    url: {url}\n    error: {}\n",
+            ani_core::store::local_time(),
+            stage.as_deref().unwrap_or("resolver"),
+            slug.as_deref().unwrap_or("-"),
+            episode.map(|e| e.to_string()).unwrap_or_else(|| "-".into()),
+            err.replace('\n', " "),
+        );
+        let path = st.server_log_path();
+        let _ = tokio::fs::create_dir_all(path.parent().unwrap()).await;
+        // Se guarda como mucho ~1 MB: al pasarse se empieza otro.
+        if tokio::fs::metadata(&path).await.map(|m| m.len() > 1_000_000).unwrap_or(false) {
+            let _ = tokio::fs::rename(&path, path.with_extension("old.log")).await;
+        }
+        use tokio::io::AsyncWriteExt;
+        if let Ok(mut f) = tokio::fs::OpenOptions::new().create(true).append(true).open(&path).await {
+            let _ = f.write_all(line.as_bytes()).await;
+        }
+    }
+    Ok(key)
+}
+
+/// Estadísticas de los servidores (para Ajustes).
+#[tauri::command]
+async fn server_stats(st: AppState<'_>) -> Res<Value> {
+    let now = trakt::now();
+    let mut v: Vec<(String, ani_core::store::ServerStat)> = st.store.read(|d| d.server_stats.clone()).into_iter().collect();
+    v.sort_by(|a, b| b.1.score().partial_cmp(&a.1.score()).unwrap_or(std::cmp::Ordering::Equal));
+    let log = st.server_log_path();
+    let log_lines = tokio::fs::read_to_string(&log).await.map(|t| t.lines().filter(|l| !l.starts_with(' ')).count()).unwrap_or(0);
+    Ok(json!({
+        "servers": v.iter().map(|(k, x)| json!({
+            "name": k, "ok": x.ok, "fail": x.fail, "limited": x.limited, "score": x.score(),
+            "avg_ms": x.avg_ms, "limited_now": x.is_limited(now), "last_error": x.last_error,
+        })).collect::<Vec<_>>(),
+        "log_path": log.to_string_lossy(),
+        "log_entries": log_lines,
+    }))
+}
+
+/// Últimas entradas del registro de fallos (para verlo en la app).
+#[tauri::command]
+async fn server_log(st: AppState<'_>) -> Res<String> {
+    let t = tokio::fs::read_to_string(st.server_log_path()).await.unwrap_or_default();
+    let lines: Vec<&str> = t.lines().collect();
+    Ok(lines[lines.len().saturating_sub(300)..].join("\n"))
+}
+
+#[tauri::command]
+async fn server_stats_reset(st: AppState<'_>) -> Res<()> {
+    st.store.write(|d| d.server_stats.clear()).map_err(e2s)?;
+    let _ = tokio::fs::remove_file(st.server_log_path()).await;
+    Ok(())
 }
 
 #[derive(Serialize)]
@@ -1783,6 +1888,10 @@ pub fn run() {
             native_play,
             trakt_sync_list,
             hosts_list,
+            server_report,
+            server_stats,
+            server_log,
+            server_stats_reset,
             trakt_sync_started,
             skip_segments,
             phone_setup_start,
