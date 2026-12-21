@@ -492,7 +492,6 @@ async function renderHome(_m, token) {
       cardEl(c, { rowId: 'latest', tag: `EP ${c.episode}`, onclick: () => play(c.slug, c.episode) }))),
     rowEl('continue', 'Seguir viendo', (data.continue_watching || []).map(contCard('continue'))),
     rowEl('started', 'Has empezado', (data.started || []).map(contCard('started'))),
-    rowEl('mylist', 'Mi lista', data.my_list.map((c) => cardEl(c, { rowId: 'mylist' }))),
     rowEl('airing', 'En emisión', data.airing.map((c) => cardEl(c, { rowId: 'airing' }))),
     rowEl('featured', 'Destacados', data.featured.map((c) => cardEl(c, { rowId: 'featured' }))),
     rowEl('popular', 'Populares', data.popular.map((c) => cardEl(c, { rowId: 'popular' }))),
@@ -1319,9 +1318,11 @@ const player = {
   video: () => $('#video'),
 
   async open(slug, ep, t) {
-    const session = ++this.session;
     if (this.active && this.slug === slug && this.ep === ep) return;
+    // stop() cambia de sesión: la nueva se toma después, si no el episodio
+    // siguiente se quedaba en «Conectando con los servidores…» sin avanzar.
     if (this.active) await this.stop(false);
+    const session = ++this.session;
     this.active = true;
     this.slug = slug;
     this.ep = ep;
