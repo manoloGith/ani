@@ -487,7 +487,8 @@ pub async fn extract(client: &reqwest::Client, def: &HostDef, url: &str, referer
     vars.insert("origin".into(), origin_of(&u));
     vars.insert("host".into(), url::Url::parse(&u).ok().and_then(|x| x.host_str().map(str::to_string)).unwrap_or_default());
     run(client, &def.steps, &mut vars).await.map_err(|e| anyhow!("{}: {e:#}", def.name))?;
-    let video = fill(&def.result.url, &vars).replace("\\/", "/");
+    // Las URL sacadas del HTML pueden venir escapadas (&amp;).
+    let video = html_unescape(&fill(&def.result.url, &vars).replace("\\/", "/"));
     let video = if video.starts_with("//") { format!("https:{video}") } else { video };
     if !video.starts_with("http") {
         bail!("{}: no se obtuvo la URL del vídeo", def.name);
@@ -513,29 +514,51 @@ pub async fn extract(client: &reqwest::Client, def: &HostDef, url: &str, referer
 }
 
 /// Comprueba que la URL es de verdad un vídeo o una lista HLS (y no una página).
+/// Si el servidor tarda o no conecta no se descarta (puede ir lento sólo al
+/// principio): sólo cuenta una respuesta que demuestre que no sirve.
 pub async fn probe(client: &reqwest::Client, s: &Stream) -> Result<()> {
-    let mut req = client.get(&s.url).timeout(std::time::Duration::from_secs(15));
+    let mut req = client.get(&s.url).timeout(std::time::Duration::from_secs(12));
     for (k, v) in &s.headers {
         req = req.header(k.as_str(), v.as_str());
     }
     if s.kind != StreamKind::Hls {
-        req = req.header("Range", "bytes=0-1");
+        req = req.header("Range", "bytes=0-65535");
     }
-    let resp = req.send().await.context("no responde")?;
+    let resp = match req.send().await {
+        Ok(r) => r,
+        Err(e) => {
+            tracing::info!("no se pudo comprobar {}: {e}", origin_of(&s.url));
+            return Ok(());
+        }
+    };
     let status = resp.status();
     if !status.is_success() {
         bail!("responde {status}");
     }
     let ctype = resp.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").to_lowercase();
     if s.kind == StreamKind::Hls {
-        let body = resp.text().await.unwrap_or_default();
+        let body = match resp.text().await {
+            Ok(b) => b,
+            Err(_) => return Ok(()),
+        };
         if !body.trim_start().starts_with("#EXTM3U") {
             bail!("no es una lista HLS ({})", if ctype.is_empty() { "sin tipo".into() } else { ctype });
         }
-    } else if ctype.starts_with("text/html") || ctype.starts_with("application/json") {
-        bail!("devuelve una página ({ctype}), no un vídeo");
+    } else {
+        if ctype.starts_with("text/html") || ctype.starts_with("application/json") {
+            bail!("devuelve una página ({ctype}), no un vídeo");
+        }
+        let head = resp.bytes().await.unwrap_or_default();
+        if !cfg!(target_os = "android") && is_hevc(&head) {
+            bail!("el vídeo está en H.265 (HEVC) y el reproductor de Windows no lo admite");
+        }
     }
     Ok(())
+}
+
+/// ¿Declara el MP4 vídeo H.265 en su cabecera?
+pub fn is_hevc(head: &[u8]) -> bool {
+    head.windows(4).any(|w| w == b"hvc1" || w == b"hev1")
 }
 
 #[cfg(test)]
@@ -565,6 +588,12 @@ mod tests {
         assert_eq!(name("https://jkanime.net/dandadan/1/"), None);
         assert_eq!(name("https://ok.ru/videoembed/123").as_deref(), Some("Ok.ru"));
         assert_eq!(name("https://mega.nz/embed/abc"), None);
+    }
+
+    #[test]
+    fn hevc() {
+        assert!(is_hevc(b"....ftypisom....moov....stsd....hvc1...."));
+        assert!(!is_hevc(b"....ftypisom....moov....stsd....avc1...."));
     }
 
     #[test]
