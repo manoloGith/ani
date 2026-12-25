@@ -442,6 +442,11 @@ function skeletonRow(n = 8) {
     h('div', { class: 'row-track' }, Array.from({ length: n }, () => h('div', { class: 'card' }, h('div', { class: 'poster' })))));
 }
 
+// Ficha del anime (desde las filas de Inicio, sin reproducir nada).
+function openDetail(slug) {
+  location.hash = `#/anime/${encodeURIComponent(slug)}`;
+}
+
 function play(slug, ep, t = 0) {
   // Al salir del reproductor se vuelve a la ficha del anime, no a la pantalla
   // de origen: se intercala la ficha en el historial antes del reproductor.
@@ -489,9 +494,9 @@ async function renderHome(_m, token) {
   const contCard = (rowId) => (c) => cardEl(c.card, { rowId, tag: `EP ${c.episode}`, progress: c.percent, onclick: () => play(c.card.slug, c.episode, c.position) });
   parts.push(
     rowEl('latest', 'Últimos episodios', data.latest.map((c) =>
-      cardEl(c, { rowId: 'latest', tag: `EP ${c.episode}`, onclick: () => play(c.slug, c.episode) }))),
+      cardEl(c, { rowId: 'latest', tag: `EP ${c.episode}`, onclick: () => openDetail(c.slug, c.episode) }))),
     rowEl('continue', 'Seguir viendo', (data.continue_watching || []).map(contCard('continue'))),
-    rowEl('started', 'Has empezado', (data.started || []).map(contCard('started'))),
+    rowEl('started', 'Has empezado', (data.started || []).map((c) => cardEl(c.card, { rowId: 'started', tag: `EP ${c.episode}`, progress: c.percent, onclick: () => openDetail(c.card.slug, c.episode) }))),
     rowEl('airing', 'En emisión', data.airing.map((c) => cardEl(c, { rowId: 'airing' }))),
     rowEl('featured', 'Destacados', data.featured.map((c) => cardEl(c, { rowId: 'featured' }))),
     rowEl('popular', 'Populares', data.popular.map((c) => cardEl(c, { rowId: 'popular' }))),
@@ -886,6 +891,14 @@ async function renderAnime(slug, token) {
     state.homeAt = 0;
     toast(on ? 'Añadido a Mi lista' : 'Quitado de Mi lista');
   }, '', { dataset: { key: 'detail:list' } });
+  const startedBtn = view.in_started ? btn('✕ Quitar de Has empezado', async () => {
+    if (!(await confirmBox(`¿Quitar «${d.title}» de Has empezado? Lo que has visto se conserva.`, 'Quitar'))) return;
+    await invoke('started_remove', { slug });
+    state.homeAt = 0;
+    startedBtn.remove();
+    focusEl(listBtn);
+    toast('Quitado de Has empezado');
+  }, '', { dataset: { key: 'detail:started' } }) : null;
 
   const traktLine = h('div', { class: 'trakt-line' });
   const drawTrakt = (link) => {
@@ -938,7 +951,7 @@ async function renderAnime(slug, token) {
         h('h1', {}, d.title), meta,
         d.genres.length ? h('div', { class: 'genres' }, d.genres.map((g) => h('span', {}, g))) : null,
         syn,
-        h('div', { class: 'row-btns' }, playBtn, listBtn, traktBtn, synBtn),
+        h('div', { class: 'row-btns' }, playBtn, listBtn, startedBtn, traktBtn, synBtn),
         traktLine),
       h('div', { class: 'ep-head' }, h('h2', {}, 'Episodios'), h('div', { class: 'row-btns' }, markBtn, markAllBtn)),
       seasonsBox,

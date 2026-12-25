@@ -223,8 +223,8 @@ impl Core {
     /// publicados) y "Has empezado" (series empezadas fuera de Mi lista).
     fn split_continue(&self, latest: &[AnimeCard]) -> (Vec<ContinueItem>, Vec<ContinueItem>) {
         let items = self.store.continue_watching();
-        let (mine, progress): (std::collections::HashSet<String>, HashMap<String, AnimeProgress>) =
-            self.store.read(|d| (d.my_list.iter().map(|c| c.slug.clone()).collect(), d.progress.clone()));
+        let (mine, progress, dismissed): (std::collections::HashSet<String>, HashMap<String, AnimeProgress>, std::collections::HashSet<String>) =
+            self.store.read(|d| (d.my_list.iter().map(|c| c.slug.clone()).collect(), d.progress.clone(), d.dismissed_started.clone()));
         let mut newest: HashMap<&str, u32> = HashMap::new();
         for c in latest {
             if let Some(e) = c.episode {
@@ -245,7 +245,11 @@ impl Core {
             if watched(&it.card.slug, it.episode) || (it.position <= 0.0 && !released(&it.card.slug, it.episode)) {
                 continue;
             }
-            if mine.contains(&it.card.slug) { cont.push(it) } else { started.push(it) }
+            if mine.contains(&it.card.slug) {
+                cont.push(it)
+            } else if !dismissed.contains(&it.card.slug) {
+                started.push(it)
+            }
         }
         // Episodios nuevos de series de Mi lista que aún no se han empezado.
         for c in latest {
@@ -505,6 +509,10 @@ impl Core {
                     changes += 1;
                 }
             } else if !self.store.read(|d| d.my_list.iter().any(|c| c.slug == card.slug)) {
+                // Añadida en Trakt a mano: vuelve aunque se hubiera quitado aquí.
+                let _ = self.store.write(|d| {
+                    d.dismissed_started.remove(&card.slug);
+                });
                 // Se traen de Trakt los episodios vistos para que aparezca en la fila.
                 if let Some(link) = self.link_for(&card.slug) {
                     let seasons = if link.absolute { self.seasons_for(&link).await } else { vec![] };
@@ -939,7 +947,25 @@ struct AnimeView {
     details: AnimeDetails,
     progress: Option<AnimeProgress>,
     in_list: bool,
+    in_started: bool,
     trakt_link: Option<TraktLink>,
+}
+
+/// Quita una serie de «Has empezado» (sin borrar lo visto) y de su lista de Trakt.
+#[tauri::command]
+async fn started_remove(st: AppState<'_>, slug: String) -> Res<()> {
+    st.store
+        .write(|d| {
+            d.dismissed_started.insert(slug.clone());
+        })
+        .map_err(e2s)?;
+    let core = st.inner().clone();
+    tauri::async_runtime::spawn(async move {
+        if let Err(e) = core.sync_lists().await {
+            tracing::warn!("Trakt (listas): {e:#}");
+        }
+    });
+    Ok(())
 }
 
 #[tauri::command]
@@ -965,6 +991,10 @@ async fn anime(st: AppState<'_>, slug: String) -> Res<AnimeView> {
     Ok(AnimeView {
         progress: st.store.read(|d| d.progress.get(&slug).cloned()),
         in_list: st.store.read(|d| d.my_list.iter().any(|c| c.slug == slug)),
+        in_started: {
+            let latest = st.latest_cache.lock().await.clone();
+            st.split_continue(&latest).1.iter().any(|i| i.card.slug == slug)
+        },
         trakt_link: st.link_for(&slug),
         details,
     })
@@ -1959,6 +1989,7 @@ pub fn run() {
             trakt_device_poll,
             trakt_logout,
             trakt_search,
+            started_remove,
             trakt_link,
             trakt_sync_anime,
             trakt_scrobble,

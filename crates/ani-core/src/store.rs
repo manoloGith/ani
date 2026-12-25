@@ -119,6 +119,8 @@ pub struct Data {
     pub mal_ids: HashMap<String, u64>,
     /// Cómo le va a cada servidor de vídeo (clave: nombre del scraper o del servidor).
     pub server_stats: HashMap<String, ServerStat>,
+    /// Series quitadas a mano de «Has empezado» (vuelven si se ven otra vez).
+    pub dismissed_started: std::collections::HashSet<String>,
 }
 
 /// Historial de un servidor de vídeo. Los aciertos y fallos pesan menos con el
@@ -252,6 +254,7 @@ impl Store {
         field!(trakt_synced);
         field!(mal_ids);
         field!(server_stats);
+        field!(dismissed_started);
         if let Some(serde_json::Value::Object(prog)) = map.get("progress") {
             for (k, v) in prog {
                 if let Ok(p) = serde_json::from_value::<AnimeProgress>(v.clone()) {
@@ -287,6 +290,7 @@ impl Store {
         let position = if position.is_finite() { position.max(0.0) } else { 0.0 };
         let duration = if duration.is_finite() { duration.max(0.0) } else { 0.0 };
         self.write(|d| {
+            d.dismissed_started.remove(&card.slug);
             let threshold = d.settings.watched_threshold;
             let p = d.progress.entry(card.slug.clone()).or_default();
             if !card.title.is_empty() {
