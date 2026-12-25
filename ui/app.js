@@ -955,7 +955,7 @@ async function renderAnime(slug, token) {
     }
     if (token !== renderToken) return;
     if (series.link) { view.trakt_link = series.link; drawTrakt(series.link); }
-    if (!series.link) return;
+    if (!series.link) { drawSeasons(); return; }
     const focusedKey = document.activeElement?.dataset?.key;
     if (series.absolute) {
       // Temporada del episodio actual: se cargan temporadas hasta encontrarlo.
@@ -1981,6 +1981,13 @@ const player = {
       }, 330);
     });
     p.addEventListener('pointermove', (e) => { if (e.pointerType === 'mouse') this.showUI(); });
+    // Con los controles ocultos, tocar donde hay un botón invisible (o la barra)
+    // sólo los muestra: no pulsa nada que no se ve.
+    let swallow = false;
+    const hiddenCtl = (e) => p.classList.contains('idle') && !p.classList.contains('embed-mode') && e.target.closest?.('button, .p-progress, input, select, a');
+    p.addEventListener('pointerdown', (e) => { if (hiddenCtl(e)) { swallow = true; e.preventDefault(); e.stopPropagation(); } }, true);
+    p.addEventListener('pointerup', (e) => { if (swallow) { e.preventDefault(); e.stopPropagation(); this.showUI(); } }, true);
+    p.addEventListener('click', (e) => { if (swallow) { swallow = false; e.preventDefault(); e.stopPropagation(); } }, true);
 
     // Barra de progreso arrastrable.
     const bar = $('#p-progress');

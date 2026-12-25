@@ -647,13 +647,46 @@ impl Core {
         out
     }
 
+    /// Busca en Trakt probando variantes: tal cual, sin «2nd Season» y
+    /// similares, y con los títulos en inglés y romaji de AniList.
+    async fn trakt_find(&self, query: &str) -> anyhow::Result<Vec<trakt::SearchItem>> {
+        let t = self.trakt_client()?;
+        let items = t.search(query).await?;
+        if !items.is_empty() {
+            return Ok(items);
+        }
+        let base = meta::base_title(query);
+        if base != query.trim() {
+            let items = t.search(&base).await?;
+            if !items.is_empty() {
+                return Ok(items);
+            }
+        }
+        match ani_core::aniskip::anilist_titles(&self.http, &base).await {
+            Ok(titles) => {
+                for alt in titles {
+                    let alt = meta::base_title(&alt);
+                    if alt.eq_ignore_ascii_case(&base) {
+                        continue;
+                    }
+                    let items = t.search(&alt).await?;
+                    if !items.is_empty() {
+                        return Ok(items);
+                    }
+                }
+            }
+            Err(e) => tracing::info!("AniList: {e:#}"),
+        }
+        Ok(vec![])
+    }
+
     /// Busca la serie en Trakt (o TMDB) y crea un vínculo automático.
     async fn auto_link(&self, slug: &str, title: &str, is_movie: bool) -> Option<TraktLink> {
         let base = meta::base_title(title);
         let season = meta::guess_season(title);
         let mut link = None;
-        if let Ok(t) = self.trakt_client() {
-            if let Ok(items) = t.search(&base).await {
+        if self.trakt_client().is_ok() {
+            if let Ok(items) = self.trakt_find(&base).await {
                 let want = if is_movie { MediaKind::Movie } else { MediaKind::Show };
                 if let Some(it) = items.iter().find(|i| i.kind == want).or(items.first()) {
                     link = Some(TraktLink {
@@ -1382,7 +1415,7 @@ async fn trakt_logout(st: AppState<'_>) -> Res<()> {
 
 #[tauri::command]
 async fn trakt_search(st: AppState<'_>, query: String) -> Res<Vec<trakt::SearchItem>> {
-    st.trakt_client().map_err(e2s)?.search(&query).await.map_err(|e| format!("{e:#}"))
+    st.trakt_find(&query).await.map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]
@@ -1536,14 +1569,79 @@ async fn series(st: AppState<'_>, slug: String, title: String, kind: Option<Stri
     let s = st.store.settings();
     let has_source = !st.trakt_creds().0.is_empty() || !s.tmdb_api_key.trim().is_empty();
     let is_movie = kind.as_deref().map(|k| k.to_lowercase().contains("pel")).unwrap_or(false);
+    // Temporadas de esta serie en jkanime (relacionados y búsqueda por título base),
+    // aunque Trakt no la conozca.
+    let own = meta::guess_season(&title);
+    let mut jk_seasons: std::collections::BTreeMap<u32, String> = std::collections::BTreeMap::new();
+    if !is_movie {
+        jk_seasons.insert(own, slug.clone());
+        let base = meta::base_title(&title).to_lowercase();
+        let mut cands: Vec<AnimeCard> = related;
+        let jk = st.jk.read().await.clone();
+        if let Ok(p) = jk.search(&meta::base_title(&title), 1).await {
+            cands.extend(p.items);
+        }
+        for c in cands {
+            if c.slug == slug || c.title.is_empty() {
+                continue;
+            }
+            let k = c.kind.as_deref().unwrap_or("").to_lowercase();
+            if k.contains("pel") || k.contains("ova") || k.contains("especial") {
+                continue;
+            }
+            if meta::base_title(&c.title).to_lowercase() == base {
+                jk_seasons.entry(meta::guess_season(&c.title)).or_insert(c.slug);
+            }
+        }
+    }
+    let jk_only = |cur: u32| -> SeriesView {
+        let seasons = if jk_seasons.len() > 1 {
+            jk_seasons.iter().map(|(n, sl)| SeasonView { number: *n, name: None, episode_count: 0, poster: None, slug: Some(sl.clone()) }).collect()
+        } else {
+            vec![]
+        };
+        SeriesView { link: None, absolute: false, current_season: Some(cur), seasons, has_meta_source: has_source }
+    };
     let mut link = st.link_for(&slug);
     if link.is_none() && has_source {
         link = st.auto_link(&slug, &title, is_movie).await;
     }
     let Some(mut link) = link else {
-        return Ok(SeriesView { link: None, absolute: false, current_season: None, seasons: vec![], has_meta_source: has_source });
+        return Ok(jk_only(own));
     };
     let seasons = st.seasons_for(&link).await;
+    // «2nd Season» de jkanime que en Trakt es la continuación de la última
+    // temporada (p. ej. la segunda parte de una temporada de 26 episodios):
+    // se enlaza a esa temporada con el desplazamiento de las partes anteriores.
+    let max_season = seasons.iter().filter(|s| s.number > 0).map(|s| s.number).max();
+    let continuation = link.kind == MediaKind::Show && !link.absolute && max_season.is_some_and(|m| own > m);
+    if continuation && link.auto && max_season.is_some_and(|m| link.season > m) {
+        let last = max_season.unwrap_or(1);
+        let jk = st.jk.read().await.clone();
+        let mut offset = 0u32;
+        let mut known = true;
+        for n in last..own {
+            match jk_seasons.get(&n) {
+                Some(sl) => match jk.details(sl).await {
+                    Ok(d) => offset += d.episodes.len() as u32,
+                    Err(_) => known = false,
+                },
+                None => known = false,
+            }
+        }
+        if !known {
+            let total = seasons.iter().find(|s| s.number == last).map(|s| s.episode_count).unwrap_or(0);
+            offset = total.saturating_sub(episode_count);
+        }
+        link.season = last;
+        link.episode_offset = offset as i32;
+        let l = link.clone();
+        let _ = st.store.write(|d| {
+            d.trakt_links.insert(slug.clone(), l);
+        });
+    }
+    // Número de temporada con el que se muestra esta entrada.
+    let cur = if continuation { own } else { link.season };
     if link.auto && !link.absolute && link.season == 1 && meta::looks_absolute(&link, &seasons, episode_count) {
         link.absolute = true;
         let l = link.clone();
@@ -1563,31 +1661,16 @@ async fn series(st: AppState<'_>, slug: String, title: String, kind: Option<Stri
             acc += s.episode_count;
         }
     } else {
-        by_season.insert(link.season, slug.clone());
+        by_season.insert(cur, slug.clone());
         let same = |l: &TraktLink| (link.trakt_id > 0 && l.trakt_id == link.trakt_id) || (link.trakt_id == 0 && l.tmdb.is_some() && l.tmdb == link.tmdb);
         for (sl, l) in st.store.read(|d| d.trakt_links.clone()) {
-            if same(&l) && !l.absolute {
+            // Las continuaciones (con desplazamiento) no son el inicio de una temporada.
+            if same(&l) && !l.absolute && l.episode_offset == 0 {
                 by_season.entry(l.season).or_insert(sl);
             }
         }
-        // Otras temporadas en jkanime: relacionados y búsqueda por el título base.
-        let base = meta::base_title(&title).to_lowercase();
-        let mut cands: Vec<AnimeCard> = related;
-        let jk = st.jk.read().await.clone();
-        if let Ok(p) = jk.search(&meta::base_title(&title), 1).await {
-            cands.extend(p.items);
-        }
-        for c in cands {
-            if c.slug == slug || c.title.is_empty() {
-                continue;
-            }
-            let k = c.kind.as_deref().unwrap_or("").to_lowercase();
-            if k.contains("pel") || k.contains("ova") || k.contains("especial") {
-                continue;
-            }
-            if meta::base_title(&c.title).to_lowercase() == base {
-                by_season.entry(meta::guess_season(&c.title)).or_insert(c.slug);
-            }
+        for (n, sl) in &jk_seasons {
+            by_season.entry(*n).or_insert(sl.clone());
         }
     }
 
@@ -1595,12 +1678,16 @@ async fn series(st: AppState<'_>, slug: String, title: String, kind: Option<Stri
         .iter()
         .map(|s| SeasonView { number: s.number, name: s.name.clone(), episode_count: s.episode_count, poster: s.poster.clone(), slug: by_season.get(&s.number).cloned() })
         .collect();
-    if out.is_empty() && link.kind == MediaKind::Show {
-        let mut keys: Vec<u32> = by_season.keys().copied().collect();
-        keys.sort_unstable();
-        out = keys.into_iter().map(|n| SeasonView { number: n, name: None, episode_count: 0, poster: None, slug: by_season.get(&n).cloned() }).collect();
+    // Temporadas que hay en jkanime pero no en Trakt (partes de una misma temporada).
+    if link.kind == MediaKind::Show && !link.absolute {
+        let mut extra: Vec<u32> = by_season.keys().copied().filter(|n| !out.iter().any(|s| s.number == *n)).collect();
+        extra.sort_unstable();
+        for n in extra {
+            out.push(SeasonView { number: n, name: None, episode_count: 0, poster: None, slug: by_season.get(&n).cloned() });
+        }
+        out.sort_by_key(|s| s.number);
     }
-    Ok(SeriesView { absolute: link.absolute, current_season: (link.kind == MediaKind::Show).then_some(link.season), seasons: out, has_meta_source: has_source, link: Some(link) })
+    Ok(SeriesView { absolute: link.absolute, current_season: (link.kind == MediaKind::Show).then_some(cur), seasons: out, has_meta_source: has_source, link: Some(link) })
 }
 
 #[derive(Serialize)]

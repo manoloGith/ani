@@ -122,6 +122,38 @@ pub fn parse(v: &Value) -> Segments {
     out
 }
 
+/// Otros títulos (inglés y romaji) del anime en AniList, para buscarlo en
+/// Trakt cuando el nombre de jkanime no aparece.
+pub fn pick_titles(v: &Value) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    if let Some(it) = v.pointer("/data/Page/media").and_then(Value::as_array).and_then(|a| a.first()) {
+        for k in ["english", "romaji"] {
+            if let Some(t) = it.pointer(&format!("/title/{k}")).and_then(Value::as_str) {
+                let t = t.trim().to_string();
+                if !t.is_empty() && !out.contains(&t) {
+                    out.push(t);
+                }
+            }
+        }
+    }
+    out
+}
+
+pub async fn anilist_titles(client: &reqwest::Client, title: &str) -> Result<Vec<String>> {
+    let q = "query($s:String){Page(perPage:1){media(search:$s,type:ANIME){title{romaji english}}}}";
+    let v: Value = client
+        .post(ANILIST)
+        .json(&serde_json::json!({ "query": q, "variables": { "s": title } }))
+        .timeout(std::time::Duration::from_secs(10))
+        .send()
+        .await
+        .context("AniList no responde")?
+        .error_for_status()?
+        .json()
+        .await?;
+    Ok(pick_titles(&v))
+}
+
 /// Segmentos de un episodio (numeración de MAL, que coincide con la de jkanime).
 pub async fn segments(client: &reqwest::Client, mal: u64, episode: u32) -> Result<Segments> {
     let url = format!("{API}/skip-times/{mal}/{episode}?types[]=op&types[]=ed&types[]=mixed-op&types[]=mixed-ed&types[]=recap&episodeLength=0");
@@ -157,6 +189,12 @@ mod tests {
             { "idMal": 59999, "title": { "romaji": "Sozai Saishuka no Isekai Ryokouki", "english": "A Gatherer's Adventure in Isekai" }, "synonyms": [] }
         ] } } });
         assert_eq!(pick_anilist(&v, "Sozai Saishuka no Isekai Ryokouki", "sozai-saishuka-no-isekai-ryokouki"), Some(59999));
+    }
+
+    #[test]
+    fn titles() {
+        let v = serde_json::json!({"data":{"Page":{"media":[{"title":{"romaji":"Genjitsu Shugi Yuusha no Oukoku Saikenki","english":"How a Realist Hero Rebuilt the Kingdom"}}]}}});
+        assert_eq!(pick_titles(&v), vec!["How a Realist Hero Rebuilt the Kingdom".to_string(), "Genjitsu Shugi Yuusha no Oukoku Saikenki".to_string()]);
     }
 
     #[test]
