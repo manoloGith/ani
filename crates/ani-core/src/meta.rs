@@ -159,7 +159,7 @@ static RE_SEASON: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)(?:\b(?:season|temporada|s)\s*(\d+)\b|\b(\d+)(?:st|nd|rd|th)\s+season\b|\bpart(?:e)?\s*(\d+)\b|\b(\d+)(?:ª|a)\s+temporada\b|\s(ii|iii|iv|v|vi)$)").unwrap()
 });
 static RE_CLEAN: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)(\s*[:\-–]?\s*(?:\b(?:season|temporada)\s*\d+|\b\d+(?:st|nd|rd|th)\s+season|\bpart(?:e)?\s*\d+|\bcour\s*\d+|\d+(?:ª|a)\s+temporada|\(\d{4}\)|\s(?:ii|iii|iv|v|vi)))+\s*$").unwrap()
+    Regex::new(r"(?i)(\s*[:\-–]?\s*(?:\b(?:season|temporada)\s*\d+|\b\d+(?:st|nd|rd|th)\s+season|\bpart(?:e)?\s*\d+|\bcour\s*\d+|\d+(?:ª|a)\s+temporada|\((?:\d{4}|tv|TV)\)|\s(?:ii|iii|iv|v|vi)))+\s*$").unwrap()
 });
 
 /// Número de temporada deducido del título ("2nd Season", "Temporada 3", "II"…).
@@ -188,6 +188,12 @@ pub fn guess_season(title: &str) -> u32 {
 pub fn base_title(title: &str) -> String {
     let t = RE_CLEAN.replace(title.trim(), "").trim().to_string();
     if t.is_empty() { title.trim().to_string() } else { t }
+}
+
+/// Clave para comparar títulos de la misma serie: título base, en
+/// minúsculas y sólo letras y números («Black Clover (TV)» = «Black Clover»).
+pub fn title_key(title: &str) -> String {
+    base_title(title).to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect()
 }
 
 /// Convierte el episodio `n` de jkanime en (temporada, episodio) de la serie.
@@ -262,6 +268,9 @@ mod tests {
         assert_eq!(base_title("Mob Psycho 100"), "Mob Psycho 100");
         assert_eq!(guess_season("Kaiju No. 8"), 1);
         assert_eq!(base_title("Kaiju No. 8"), "Kaiju No. 8");
+        assert_eq!(base_title("Black Clover (TV)"), "Black Clover");
+        assert_eq!(title_key("Black Clover (TV)"), title_key("Black Clover 2nd Season"));
+        assert_eq!(guess_season("Black Clover (TV)"), 1);
     }
 
     #[test]

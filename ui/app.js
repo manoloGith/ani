@@ -787,7 +787,8 @@ async function renderAnime(slug, token) {
           disabled: !s.slug ? true : null,
           title: s.name || label,
           onclick: () => {
-            if (series.absolute) { selectSeason(s.number).then(() => focusEl($(`[data-key="season:${s.number}"]`))); }
+            if (s.slug && s.slug !== slug) location.hash = `#/anime/${encodeURIComponent(s.slug)}`;
+            else if (series.absolute) { selectSeason(s.number).then(() => focusEl($(`[data-key="season:${s.number}"]`))); }
             else if (s.slug && s.slug !== slug) location.hash = `#/anime/${encodeURIComponent(s.slug)}`;
           },
         }, label, s.slug ? null : h('small', { class: 'muted' }, ' · no disponible')));
@@ -973,8 +974,8 @@ async function renderAnime(slug, token) {
     if (series.absolute) {
       // Temporada del episodio actual: se cargan temporadas hasta encontrarlo.
       const want = curEp || 1;
-      let chosen = series.seasons.find((s) => s.slug)?.number;
-      for (const s of series.seasons.filter((x) => x.slug)) {
+      let chosen = series.seasons.find((s) => s.slug === slug)?.number;
+      for (const s of series.seasons.filter((x) => x.slug === slug)) {
         await loadMeta(s.number);
         if (metaBySeason.get(s.number).has(want)) { chosen = s.number; break; }
       }

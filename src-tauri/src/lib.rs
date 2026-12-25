@@ -1605,7 +1605,7 @@ async fn series(st: AppState<'_>, slug: String, title: String, kind: Option<Stri
     let mut jk_seasons: std::collections::BTreeMap<u32, String> = std::collections::BTreeMap::new();
     if !is_movie {
         jk_seasons.insert(own, slug.clone());
-        let base = meta::base_title(&title).to_lowercase();
+        let base = meta::title_key(&title);
         let mut cands: Vec<AnimeCard> = related;
         let jk = st.jk.read().await.clone();
         if let Ok(p) = jk.search(&meta::base_title(&title), 1).await {
@@ -1619,7 +1619,7 @@ async fn series(st: AppState<'_>, slug: String, title: String, kind: Option<Stri
             if k.contains("pel") || k.contains("ova") || k.contains("especial") {
                 continue;
             }
-            if meta::base_title(&c.title).to_lowercase() == base {
+            if meta::title_key(&c.title) == base {
                 jk_seasons.entry(meta::guess_season(&c.title)).or_insert(c.slug);
             }
         }
@@ -1690,6 +1690,13 @@ async fn series(st: AppState<'_>, slug: String, title: String, kind: Option<Stri
             }
             acc += s.episode_count;
         }
+        // Las entradas siguientes de jkanime («2nd Season»…) van detrás de lo
+        // que ya cubre esta entrada.
+        let mut next = by_season.keys().max().copied().unwrap_or(link.season);
+        for (_, sl) in jk_seasons.iter().filter(|(n, _)| **n > own) {
+            next += 1;
+            by_season.entry(next).or_insert(sl.clone());
+        }
     } else {
         by_season.insert(cur, slug.clone());
         let same = |l: &TraktLink| (link.trakt_id > 0 && l.trakt_id == link.trakt_id) || (link.trakt_id == 0 && l.tmdb.is_some() && l.tmdb == link.tmdb);
@@ -1709,7 +1716,7 @@ async fn series(st: AppState<'_>, slug: String, title: String, kind: Option<Stri
         .map(|s| SeasonView { number: s.number, name: s.name.clone(), episode_count: s.episode_count, poster: s.poster.clone(), slug: by_season.get(&s.number).cloned() })
         .collect();
     // Temporadas que hay en jkanime pero no en Trakt (partes de una misma temporada).
-    if link.kind == MediaKind::Show && !link.absolute {
+    if link.kind == MediaKind::Show {
         let mut extra: Vec<u32> = by_season.keys().copied().filter(|n| !out.iter().any(|s| s.number == *n)).collect();
         extra.sort_unstable();
         for n in extra {
