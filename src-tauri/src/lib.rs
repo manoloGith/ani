@@ -1630,6 +1630,7 @@ async fn series(st: AppState<'_>, slug: String, title: String, kind: Option<Stri
     if !is_movie {
         jk_seasons.insert(own, slug.clone());
         let base = meta::title_key(&title);
+        let mut title_len: HashMap<u32, usize> = HashMap::new();
         let mut cands: Vec<AnimeCard> = related;
         let jk = st.jk.read().await.clone();
         if let Ok(p) = jk.search(&meta::base_title(&title), 1).await {
@@ -1644,7 +1645,18 @@ async fn series(st: AppState<'_>, slug: String, title: String, kind: Option<Stri
                 continue;
             }
             if meta::title_key(&c.title) == base {
-                jk_seasons.entry(meta::guess_season(&c.title)).or_insert(c.slug);
+                // Si dos entradas dicen ser la misma temporada (p. ej. «II» y una
+                // OVA «II: …»), se queda la de título más corto.
+                let n = meta::guess_season(&c.title);
+                let len = c.title.chars().count();
+                match jk_seasons.get(&n) {
+                    Some(sl) if *sl == slug => {}
+                    Some(_) if title_len.get(&n).is_some_and(|l| *l <= len) => {}
+                    _ => {
+                        jk_seasons.insert(n, c.slug.clone());
+                        title_len.insert(n, len);
+                    }
+                }
             }
         }
     }
@@ -1734,15 +1746,17 @@ async fn series(st: AppState<'_>, slug: String, title: String, kind: Option<Stri
         }
     } else {
         by_season.insert(cur, slug.clone());
+        // Primero lo que dice jkanime (títulos de cada temporada) y después los
+        // vínculos guardados, sin OVAs ni especiales (que Trakt mete en la serie).
+        for (n, sl) in &jk_seasons {
+            by_season.entry(*n).or_insert(sl.clone());
+        }
         let same = |l: &TraktLink| (link.trakt_id > 0 && l.trakt_id == link.trakt_id) || (link.trakt_id == 0 && l.tmdb.is_some() && l.tmdb == link.tmdb);
         for (sl, l) in st.store.read(|d| d.trakt_links.clone()) {
             // Las continuaciones (con desplazamiento) no son el inicio de una temporada.
-            if same(&l) && !l.absolute && l.episode_offset == 0 {
+            if same(&l) && !l.absolute && l.episode_offset == 0 && !meta::is_side_story(&sl.replace('-', " ")) {
                 by_season.entry(l.season).or_insert(sl);
             }
-        }
-        for (n, sl) in &jk_seasons {
-            by_season.entry(*n).or_insert(sl.clone());
         }
     }
 
