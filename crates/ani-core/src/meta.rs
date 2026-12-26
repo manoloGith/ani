@@ -156,10 +156,10 @@ fn is_generic_title(t: &str) -> bool {
 // ====================================================================== temporadas y numeración
 
 static RE_SEASON: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)(?:\b(?:season|temporada|s)\s*(\d+)\b|\b(\d+)(?:st|nd|rd|th)\s+season\b|\bpart(?:e)?\s*(\d+)\b|\b(\d+)(?:ª|a)\s+temporada\b|\s(ii|iii|iv|v|vi)$)").unwrap()
+    Regex::new(r"(?i)(?:\b(?:season|temporada|s)\s*(\d+)\b|\b(\d+)(?:st|nd|rd|th)\s+season\b|\bpart(?:e)?\s*(\d+)\b|\b(\d+)(?:ª|a)\s+temporada\b|\s(ii|iii|iv|v|vi|vii|viii)(?:\s*[:\-–].*)?$)").unwrap()
 });
 static RE_CLEAN: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)(\s*[:\-–]?\s*(?:\b(?:season|temporada)\s*\d+|\b\d+(?:st|nd|rd|th)\s+season|\bpart(?:e)?\s*\d+|\bcour\s*\d+|\d+(?:ª|a)\s+temporada|\((?:\d{4}|tv|TV)\)|\s(?:ii|iii|iv|v|vi)))+\s*$").unwrap()
+    Regex::new(r"(?i)(\s*[:\-–]?\s*(?:\b(?:season|temporada)\s*\d+|\b\d+(?:st|nd|rd|th)\s+season|\bpart(?:e)?\s*\d+|\bcour\s*\d+|\d+(?:ª|a)\s+temporada|\((?:\d{4}|tv|TV)\)|\s(?:ii|iii|iv|v|vi|vii|viii)(?:\s*[:\-–].*)?))+\s*$").unwrap()
 });
 
 /// Número de temporada deducido del título ("2nd Season", "Temporada 3", "II"…).
@@ -180,6 +180,8 @@ pub fn guess_season(title: &str) -> u32 {
         Some("iv") => 4,
         Some("v") => 5,
         Some("vi") => 6,
+        Some("vii") => 7,
+        Some("viii") => 8,
         _ => 1,
     }
 }
@@ -188,6 +190,12 @@ pub fn guess_season(title: &str) -> u32 {
 pub fn base_title(title: &str) -> String {
     let t = RE_CLEAN.replace(title.trim(), "").trim().to_string();
     if t.is_empty() { title.trim().to_string() } else { t }
+}
+
+/// ¿Es una OVA, película, especial o spin-off (no una temporada)?
+pub fn is_side_story(title: &str) -> bool {
+    static RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\b(ova|oad|ona|movie|pel[ií]cula|gaiden|special|specials|especial|recap)\b").unwrap());
+    RE.is_match(title)
 }
 
 /// Clave para comparar títulos de la misma serie: título base, en
@@ -271,6 +279,16 @@ mod tests {
         assert_eq!(base_title("Black Clover (TV)"), "Black Clover");
         assert_eq!(title_key("Black Clover (TV)"), title_key("Black Clover 2nd Season"));
         assert_eq!(guess_season("Black Clover (TV)"), 1);
+        let dm = "Dungeon ni Deai wo Motomeru no wa Machigatteiru Darou ka";
+        assert_eq!(guess_season(&format!("{dm} IV: Shin Shou Meikyuu-hen")), 4);
+        assert_eq!(guess_season(&format!("{dm} V: Houjou no Megami-hen")), 5);
+        assert_eq!(guess_season(&format!("{dm} III")), 3);
+        assert_eq!(base_title(&format!("{dm} IV: Shin Shou Meikyuu-hen")), dm);
+        assert_eq!(title_key(&format!("{dm} II")), title_key(dm));
+        assert_eq!(guess_season("Re:Zero kara Hajimeru Isekai Seikatsu"), 1);
+        assert!(is_side_story(&format!("{dm} Gaiden: Sword Oratoria")));
+        assert!(is_side_story(&format!("{dm} III OVA")));
+        assert!(!is_side_story(&format!("{dm} IV: Shin Shou Meikyuu-hen")));
     }
 
     #[test]

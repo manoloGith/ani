@@ -696,7 +696,14 @@ impl Core {
         if self.trakt_client().is_ok() {
             if let Ok(items) = self.trakt_find(&base).await {
                 let want = if is_movie { MediaKind::Movie } else { MediaKind::Show };
-                if let Some(it) = items.iter().find(|i| i.kind == want).or(items.first()) {
+                // Mejor el que se llama igual (en romaji o en inglés según AniList)
+                // que el primero: así no se cuela un spin-off.
+                let mut keys = vec![meta::title_key(&base)];
+                if let Ok(alts) = ani_core::aniskip::anilist_titles(&self.http, &base).await {
+                    keys.extend(alts.iter().map(|a| meta::title_key(a)));
+                }
+                let exact = items.iter().find(|i| i.kind == want && keys.contains(&meta::title_key(&i.title)));
+                if let Some(it) = exact.or_else(|| items.iter().find(|i| i.kind == want)).or(items.first()) {
                     link = Some(TraktLink {
                         kind: it.kind,
                         trakt_id: it.trakt_id,
@@ -937,6 +944,23 @@ async fn directory(st: AppState<'_>, filters: DirectoryFilters, page: Option<u32
 async fn search(st: AppState<'_>, query: String, page: Option<u32>) -> Res<Page<AnimeCard>> {
     let jk = st.jk.read().await.clone();
     let mut p = jk.search(&query, page.unwrap_or(1)).await.map_err(|e| format!("{e:#}"))?;
+    // jkanime usa los títulos en romaji: si buscando en inglés (u otro nombre)
+    // no sale nada, se prueba con el título romaji de AniList.
+    if p.items.is_empty() && page.unwrap_or(1) == 1 {
+        if let Ok(alts) = ani_core::aniskip::anilist_titles(&st.http, &query).await {
+            for alt in alts.iter().rev() {
+                if alt.eq_ignore_ascii_case(query.trim()) {
+                    continue;
+                }
+                if let Ok(q) = jk.search(&meta::base_title(alt), 1).await {
+                    if !q.items.is_empty() {
+                        p = q;
+                        break;
+                    }
+                }
+            }
+        }
+    }
     only_anime(&mut p.items);
     st.remember_covers(&p.items);
     Ok(p)
@@ -1616,7 +1640,7 @@ async fn series(st: AppState<'_>, slug: String, title: String, kind: Option<Stri
                 continue;
             }
             let k = c.kind.as_deref().unwrap_or("").to_lowercase();
-            if k.contains("pel") || k.contains("ova") || k.contains("especial") {
+            if k.contains("pel") || k.contains("ova") || k.contains("especial") || meta::is_side_story(&c.title) {
                 continue;
             }
             if meta::title_key(&c.title) == base {
