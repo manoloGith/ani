@@ -1664,6 +1664,17 @@ async fn series(st: AppState<'_>, slug: String, title: String, kind: Option<Stri
         return Ok(jk_only(own));
     };
     let seasons = st.seasons_for(&link).await;
+    // Vínculo automático hecho antes de reconocer la temporada en el título
+    // (p. ej. «IV: Shin Shou…» quedó como temporada 1, o como numeración
+    // continua desde la 1): se corrige a la temporada que dice el título.
+    if link.auto && link.kind == MediaKind::Show && own > 1 && link.season != own && link.episode_offset == 0 && seasons.iter().any(|s| s.number == own) {
+        link.season = own;
+        link.absolute = false;
+        let l = link.clone();
+        let _ = st.store.write(|d| {
+            d.trakt_links.insert(slug.clone(), l);
+        });
+    }
     // «2nd Season» de jkanime que en Trakt es la continuación de la última
     // temporada (p. ej. la segunda parte de una temporada de 26 episodios):
     // se enlaza a esa temporada con el desplazamiento de las partes anteriores.
