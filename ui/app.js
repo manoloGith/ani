@@ -500,7 +500,6 @@ async function renderHome(_m, token) {
     rowEl('airing', 'En emisión', data.airing.map((c) => cardEl(c, { rowId: 'airing' }))),
     rowEl('featured', 'Destacados', data.featured.map((c) => cardEl(c, { rowId: 'featured' }))),
     rowEl('popular', 'Populares', data.popular.map((c) => cardEl(c, { rowId: 'popular' }))),
-    rowEl('upcoming', 'Próximos estrenos', data.upcoming.map((c) => cardEl(c, { rowId: 'upcoming', tag: 'PRONTO' }))),
   );
   const traktHolder = h('div');
   parts.push(traktHolder);
@@ -514,18 +513,6 @@ async function loadTraktRows(holder, token) {
     const st = await invoke('trakt_status');
     if (!st.configured) return;
     const rows = [];
-    if (st.connected) {
-      const cal = await invoke('trakt_calendar').catch(() => []);
-      if (cal.length) {
-        rows.push(rowEl('trakt-cal', 'Tu calendario en Trakt (próximos 14 días)', cal.slice(0, 30).map((c) => {
-          const d = new Date(c.first_aired);
-          const card = { slug: `trakt-${c.show_trakt_id}-${c.season}-${c.number}`, title: `${c.show_title} · T${c.season} E${c.number}`, image: null };
-          const el = cardEl(card, { rowId: 'trakt-cal', tag: d.toLocaleDateString('es-ES', { weekday: 'short', day: 'numeric', month: 'short' }), onclick: () => (location.hash = `#/buscar?q=${encodeURIComponent(c.show_title)}`) });
-          $('.ph', el) && ($('.ph', el).textContent = `${c.show_title}\nT${c.season} · E${c.number}`);
-          return el;
-        })));
-      }
-    }
     const trend = await invoke('trakt_trending').catch(() => []);
     if (trend.length) {
       rows.push(rowEl('trakt-trend', 'Tendencias de anime en Trakt', trend.map((t) =>

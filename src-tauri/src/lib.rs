@@ -835,6 +835,10 @@ async fn filters(st: AppState<'_>) -> Res<Value> {
     if let Some(c) = v.get_mut("categoria").and_then(Value::as_array_mut) {
         c.retain(|o| !o.get(0).and_then(Value::as_str).unwrap_or("").contains("donghua"));
     }
+    // Sólo lo ya estrenado.
+    if let Some(c) = v.get_mut("estado").and_then(Value::as_array_mut) {
+        c.retain(|o| !o.get(0).and_then(Value::as_str).unwrap_or("").contains("estren"));
+    }
     Ok(v)
 }
 
@@ -844,6 +848,7 @@ fn is_anime(c: &AnimeCard) -> bool {
     let bad = ["ova", "ona", "especial", "special", "donghua", "hentai"];
     !bad.iter().any(|b| k.split(|ch: char| !ch.is_alphanumeric()).any(|w| w == *b || (b.len() > 3 && w.starts_with(b))))
         && !c.slug.contains("donghua")
+        && c.status.as_deref() != Some("Por estrenar")
 }
 
 fn only_anime(items: &mut Vec<AnimeCard>) {
@@ -873,8 +878,8 @@ async fn home(st: AppState<'_>) -> Res<Home> {
     let anime = || Some("animes".to_string());
     let airing_f = DirectoryFilters { estado: Some("emision".into()), tipo: anime(), ..Default::default() };
     let popular_f = DirectoryFilters { filtro: Some("popularidad".into()), tipo: anime(), ..Default::default() };
-    let upcoming_f = DirectoryFilters { estado: Some("estrenos".into()), tipo: anime(), ..Default::default() };
-    let (h, a, p, u) = tokio::join!(jk.home(), jk.directory(&airing_f, 1), jk.directory(&popular_f, 1), jk.directory(&upcoming_f, 1));
+    // Sin «Próximos estrenos»: sólo se muestra lo ya estrenado.
+    let (h, a, p) = tokio::join!(jk.home(), jk.directory(&airing_f, 1), jk.directory(&popular_f, 1));
     let mut out = Home { my_list: st.store.read(|d| d.my_list.clone()), ..Default::default() };
     match h {
         Ok((latest, featured)) => {
@@ -891,10 +896,6 @@ async fn home(st: AppState<'_>) -> Res<Home> {
     match p {
         Ok(p) => out.popular = p.items,
         Err(e) => out.errors.push(format!("populares: {e:#}")),
-    }
-    match u {
-        Ok(p) => out.upcoming = p.items,
-        Err(e) => out.errors.push(format!("estrenos: {e:#}")),
     }
     for v in [&mut out.featured, &mut out.airing, &mut out.popular, &mut out.upcoming] {
         only_anime(v);
@@ -930,6 +931,9 @@ async fn directory(st: AppState<'_>, filters: DirectoryFilters, page: Option<u32
     let mut filters = filters;
     if filters.categoria.as_deref().is_some_and(|c| c.contains("donghua")) {
         filters.categoria = None;
+    }
+    if filters.estado.as_deref().is_some_and(|e| e.contains("estren")) {
+        filters.estado = None;
     }
     if !matches!(filters.tipo.as_deref(), Some("animes" | "peliculas")) {
         filters.tipo = None;
