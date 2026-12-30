@@ -66,20 +66,39 @@ impl JkAnime {
     }
 
     async fn get_html(&self, url: &str) -> Result<(String, String)> {
-        let resp = self
-            .client
-            .get(url)
-            .header("Referer", format!("{}/", self.base()))
-            .send()
-            .await
-            .with_context(|| format!("no se pudo conectar con {url}"))?;
-        let final_url = resp.url().to_string();
-        let status = resp.status();
-        let body = resp.text().await?;
-        if !status.is_success() {
-            return Err(anyhow!("{url} respondió {status}"));
+        // jkanime (y su Cloudflare) a veces corta o responde 5xx/403 un momento:
+        // se reintenta un par de veces antes de dar error.
+        let mut last = anyhow!("sin respuesta");
+        for attempt in 0..3u64 {
+            if attempt > 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(700 * attempt)).await;
+            }
+            let resp = match self.client.get(url).header("Referer", format!("{}/", self.base())).send().await {
+                Ok(r) => r,
+                Err(e) => {
+                    last = anyhow!(e).context(format!("no se pudo conectar con {url}"));
+                    continue;
+                }
+            };
+            let final_url = resp.url().to_string();
+            let status = resp.status();
+            let body = match resp.text().await {
+                Ok(b) => b,
+                Err(e) => {
+                    last = anyhow!(e).context(format!("{url}: respuesta cortada"));
+                    continue;
+                }
+            };
+            if status.is_success() {
+                return Ok((final_url, body));
+            }
+            last = anyhow!("{url} respondió {status}");
+            let retry = status.is_server_error() || status.as_u16() == 403 || status.as_u16() == 429;
+            if !retry {
+                break;
+            }
         }
-        Ok((final_url, body))
+        Err(last)
     }
 
     // ------------------------------------------------------------------ catálogo
@@ -166,10 +185,18 @@ impl JkAnime {
         };
 
         if let Some(id) = anime_id {
-            match self.fetch_episodes(&id, token.as_deref().unwrap_or(""), &url).await {
-                Ok(eps) if !eps.is_empty() => details.episodes = eps,
-                Ok(_) => {}
-                Err(e) => tracing::warn!("episodios por ajax fallaron: {e:#}"),
+            for attempt in 0..2 {
+                match self.fetch_episodes(&id, token.as_deref().unwrap_or(""), &url).await {
+                    Ok(eps) if !eps.is_empty() => {
+                        details.episodes = eps;
+                        break;
+                    }
+                    Ok(_) => break,
+                    Err(e) => {
+                        tracing::warn!("episodios por ajax fallaron (intento {}): {e:#}", attempt + 1);
+                        tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+                    }
+                }
             }
         }
         if details.episodes.is_empty() {

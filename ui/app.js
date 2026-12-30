@@ -365,7 +365,16 @@ async function router() {
       }
       const token = ++renderToken;
       try {
-        await fn(m, token);
+        try {
+          await fn(m, token);
+        } catch (e) {
+          // Un fallo pasajero de jkanime: se reintenta una vez antes de mostrar el error.
+          if (token !== renderToken || !/^#\/(anime|explorar|buscar|$)/.test(hash.replace(/^#\/?$/, '#/'))) throw e;
+          console.warn('reintento', e);
+          await new Promise((ok) => setTimeout(ok, 1200));
+          if (token !== renderToken) return;
+          await fn(m, token);
+        }
       } catch (e) {
         console.error(e);
         if (token === renderToken) setView(h('div', { class: 'page' }, h('div', { class: 'notice' }, 'Error: ' + errMsg(e)), btn('Reintentar', () => router(), 'primary focusable', { 'data-autofocus': true })));
@@ -1409,13 +1418,16 @@ const player = {
     console.info('[reproductor]', msg);
   },
 
-  showLog() {
+  showLog(onClose) {
     const lines = this.logLines.length ? this.logLines : [{ t: '', msg: 'Todavía no hay intentos.', cls: '' }];
+    const close = () => { closeModal(); if (onClose) onClose(); };
     openModal([
       h('h2', {}, 'Registro de reproducción'),
       // Cada línea es enfocable para poder recorrer el registro con el mando (arriba/abajo).
       h('ol', { class: 'logbox' }, lines.map((l) => h('li', { class: `${l.cls} focusable`, tabindex: 0 }, `${l.t}  ${l.msg}`))),
-      h('div', { class: 'row-btns' }, btn('Cerrar', () => closeModal(), 'primary', { 'data-autofocus': true })),
+      h('div', { class: 'row-btns' },
+        btn(onClose ? 'Seguir viendo' : 'Cerrar', close, 'primary', { 'data-autofocus': true }),
+        onClose ? btn('Servidores', () => { closeModal(); this.openServers(onClose); }) : null),
     ]);
   },
 
@@ -1546,6 +1558,16 @@ const player = {
     }
     invoke('trakt_sync_started').catch(() => {});
     this.log(`Reproductor nativo cerrado (${res.action}) en ${fmtTime(res.position)}.`, 'ok');
+    // Botones «Servidores» y «Registro» del reproductor nativo: se muestran
+    // aquí y se sigue por donde iba.
+    if (res.action === 'servers' || res.action === 'log') {
+      this.startAt = res.position || 0;
+      this.status(`En pausa en ${fmtTime(res.position || 0)} · ${name}`);
+      const resume = () => { if (session === this.session) this.playNative(r, session, name); };
+      if (res.action === 'servers') this.openServers(resume);
+      else this.showLog(resume);
+      return true;
+    }
     const go = res.action === 'next' || (res.action === 'ended' && this.info?.has_next && state.settings?.autoplay_next);
     if (go) { this.goEpisode(1); return true; }
     if (res.action === 'prev') { this.goEpisode(-1); return true; }
@@ -1800,14 +1822,14 @@ const player = {
     $('#p-progress').setAttribute('aria-valuenow', Math.round(pct));
   },
 
-  openServers() {
+  openServers(onClose) {
     const list = h('div', { class: 'list' }, this.servers.map((s, i) =>
       btn(`${i === this.serverIdx ? '▶ ' : ''}${s.name}${s.lang ? ` · ${s.lang}` : ''}`, () => {
         closeModal();
         this.startAt = this.video().currentTime || this.startAt;
         this.tryServers(i, ++this.session, true);
       }, i === this.serverIdx ? 'sel' : '', i === this.serverIdx ? { 'data-autofocus': true } : {})));
-    openModal([h('h2', {}, 'Servidores'), list, h('div', { class: 'row-btns' }, btn('Cerrar', () => closeModal()))]);
+    openModal([h('h2', {}, 'Servidores'), list, h('div', { class: 'row-btns' }, btn(onClose ? 'Seguir viendo' : 'Cerrar', () => { closeModal(); if (onClose) onClose(); }))]);
   },
 
   /** Intro, resumen y créditos (AniSkip o IntroDB). */
@@ -1948,13 +1970,13 @@ const player = {
     v.addEventListener('playing', () => { this.started = true; this.status(null); });
 
     $('#p-back').onclick = () => history.back();
-    $('#p-log').onclick = () => this.showLog();
+    $('#p-log').onclick = () => this.showLog(null);
     $('#p-play').onclick = () => this.togglePlay();
     $('#p-rew').onclick = () => this.seek(-10);
     $('#p-fwd').onclick = () => this.seek(10);
     $('#p-next').onclick = () => this.goEpisode(1);
     $('#p-prev').onclick = () => this.goEpisode(-1);
-    $('#p-servers').onclick = () => this.openServers();
+    $('#p-servers').onclick = () => this.openServers(null);
     $('#p-full').onclick = () => (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()).catch(() => {});
     $('#p-next-now').onclick = () => { clearTimeout(this.nextTimer); $('#p-next-card').hidden = true; this.goEpisode(1); };
     $('#p-next-cancel').onclick = () => { clearTimeout(this.nextTimer); $('#p-next-card').hidden = true; focusEl($('#p-play')); };
@@ -2027,13 +2049,24 @@ async function boot() {
   player.init();
   await router();
   // Mi lista se sincroniza con la watchlist de Trakt en segundo plano.
-  invoke('trakt_sync_list').then((n) => {
-    if (n > 0) {
-      state.homeAt = 0;
-      toast(`Mi lista sincronizada con Trakt (${n} cambios)`);
-      if ((location.hash || '#/') === '#/' || location.hash.startsWith('#/lista')) router();
-    }
-  }).catch(() => {});
+  // Las listas se sincronizan con Trakt al abrir, al volver a la app (Android TV
+  // la deja en segundo plano días enteros) y cada 15 minutos.
+  let lastSync = 0;
+  const syncLists = () => {
+    if (Date.now() - lastSync < 60 * 1000) return;
+    lastSync = Date.now();
+    invoke('trakt_sync_list').then((n) => {
+      if (n > 0) {
+        state.homeAt = 0;
+        toast(`Listas sincronizadas con Trakt (${n} cambios)`);
+        const hsh = location.hash || '#/';
+        if ((hsh === '#/' || hsh.startsWith('#/lista')) && !$('.modal-back')) router();
+      }
+    }).catch((e) => console.warn('trakt sync', e));
+  };
+  syncLists();
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && !location.hash.startsWith('#/ver/')) syncLists(); });
+  setInterval(() => { if (!location.hash.startsWith('#/ver/')) syncLists(); }, 15 * 60 * 1000);
 }
 
 boot();

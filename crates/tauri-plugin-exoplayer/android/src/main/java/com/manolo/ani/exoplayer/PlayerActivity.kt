@@ -53,6 +53,9 @@ class PlayerActivity : Activity() {
     private lateinit var skipBtn: Button
     private lateinit var nextBtn: Button
     private lateinit var info: TextView
+    private lateinit var topBtns: LinearLayout
+    private lateinit var serversBtn: Button
+    private lateinit var logBtn: Button
     private val handler = Handler(Looper.getMainLooper())
     private var finished = false
     private var progressPort = 0
@@ -140,6 +143,18 @@ class PlayerActivity : Activity() {
         }
         root.addView(info, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START))
 
+        // Arriba a la derecha, con los controles: elegir otro servidor y ver el registro.
+        topBtns = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; visibility = View.GONE }
+        serversBtn = pill("Servidores").apply { visibility = View.VISIBLE }
+        logBtn = pill("Registro").apply { visibility = View.VISIBLE }
+        topBtns.addView(serversBtn)
+        topBtns.addView(logBtn, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(12) })
+        root.addView(topBtns, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END).apply {
+            rightMargin = dp(32); topMargin = dp(24)
+        })
+        serversBtn.setOnClickListener { finishWith("servers", null) }
+        logBtn.setOnClickListener { finishWith("log", null) }
+
         val btns = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         skipBtn = pill("Saltar intro")
         nextBtn = pill("Siguiente episodio ▶")
@@ -152,6 +167,7 @@ class PlayerActivity : Activity() {
 
         view.setControllerVisibilityListener(PlayerView.ControllerVisibilityListener { vis ->
             info.visibility = vis
+            topBtns.visibility = vis
         })
 
         skipBtn.setOnClickListener { skip() }
@@ -273,6 +289,7 @@ class PlayerActivity : Activity() {
         if (event.action == KeyEvent.ACTION_DOWN) {
             when (event.keyCode) {
                 KeyEvent.KEYCODE_MEDIA_NEXT -> { finishWith("next", null); return true }
+                KeyEvent.KEYCODE_MENU -> { finishWith("servers", null); return true }
                 KeyEvent.KEYCODE_MEDIA_PREVIOUS -> { finishWith("prev", null); return true }
                 KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ESCAPE -> {
                     if (view.isControllerFullyVisible) { view.hideController(); return true }
@@ -288,6 +305,34 @@ class PlayerActivity : Activity() {
                 return true
             }
             return super.dispatchKeyEvent(event)
+        }
+        // Botones de arriba: abajo vuelve a los controles; izquierda/derecha entre ellos.
+        val onTop = currentFocus === serversBtn || currentFocus === logBtn
+        if (onTop && view.isControllerFullyVisible) {
+            if (event.action == KeyEvent.ACTION_DOWN) view.showController()
+            if (event.keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
+                if (event.action == KeyEvent.ACTION_DOWN) { view.requestFocus(); view.showController() }
+                return true
+            }
+            if (event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT && currentFocus === serversBtn) {
+                if (event.action == KeyEvent.ACTION_DOWN) logBtn.requestFocus()
+                return true
+            }
+            if (event.keyCode == KeyEvent.KEYCODE_DPAD_LEFT && currentFocus === logBtn) {
+                if (event.action == KeyEvent.ACTION_DOWN) serversBtn.requestFocus()
+                return true
+            }
+            return super.dispatchKeyEvent(event)
+        }
+        // Arriba desde los controles (si ya no se puede subir más): a los botones de arriba.
+        if (view.isControllerFullyVisible && event.keyCode == KeyEvent.KEYCODE_DPAD_UP && event.action == KeyEvent.ACTION_DOWN) {
+            val before = currentFocus
+            val handled = view.dispatchKeyEvent(event)
+            if (!handled || currentFocus === before) {
+                serversBtn.requestFocus()
+                view.showController()
+            }
+            return true
         }
         return view.dispatchKeyEvent(event) || super.dispatchKeyEvent(event)
     }

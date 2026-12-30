@@ -434,7 +434,8 @@ impl Core {
     }
 
     /// Series de la app de una de las dos listas: id de Trakt → ficha.
-    async fn local_list(&self, mine: bool) -> HashMap<u64, (AnimeCard, TraktLink)> {
+    /// El segundo valor dice si alguna no se pudo vincular (Trakt no respondió).
+    async fn local_list(&self, mine: bool) -> (HashMap<u64, (AnimeCard, TraktLink)>, bool) {
         let cards: Vec<AnimeCard> = if mine {
             self.store.read(|d| d.my_list.clone())
         } else {
@@ -448,12 +449,16 @@ impl Core {
             v
         };
         let mut out = HashMap::new();
+        let mut unresolved = false;
         for c in cards {
-            if let Some(l) = self.link_for_card(&c).await.filter(|l| l.trakt_id > 0) {
-                out.entry(l.trakt_id).or_insert((c, l));
+            match self.link_for_card(&c).await.filter(|l| l.trakt_id > 0) {
+                Some(l) => {
+                    out.entry(l.trakt_id).or_insert((c, l));
+                }
+                None => unresolved = true,
             }
         }
-        out
+        (out, unresolved)
     }
 
     /// Ficha de jkanime para una serie de Trakt: la ya vinculada o la primera
@@ -493,13 +498,18 @@ impl Core {
         let (name, desc) = if mine { (Trakt::LIST_NAME, "Series de «Mi lista» en Ani") } else { (Trakt::STARTED_LIST, "Series empezadas en Ani que no están en «Mi lista»") };
         let list = t.list_id(tok, name, desc).await?;
         let remote = t.list_items(tok, list).await?;
-        let local = self.local_list(mine).await;
+        let (local, unresolved) = self.local_list(mine).await;
         let prev: Vec<u64> = self.store.read(|d| d.trakt_synced.get(name).cloned().unwrap_or_default());
         let mut changes = 0u32;
         let (mut up, mut down): (Vec<TraktLink>, Vec<TraktLink>) = (Vec::new(), Vec::new());
         // Sólo en Trakt: o se quitó en la app (se quita allí) o se añadió en Trakt (se trae).
         for it in remote.iter().filter(|i| !local.contains_key(&i.trakt_id)) {
             if prev.contains(&it.trakt_id) {
+                // Si alguna serie de la app no se pudo vincular ahora (sin red,
+                // Trakt lento), podría ser ésta: no se borra nada en esta vuelta.
+                if unresolved {
+                    continue;
+                }
                 down.push(TraktLink { kind: it.kind, trakt_id: it.trakt_id, trakt_slug: None, title: it.title.clone(), year: None, season: 1, episode_offset: 0, tmdb: None, imdb: None, absolute: false, auto: true });
                 continue;
             }
@@ -541,7 +551,10 @@ impl Core {
                         self.store.toggle_my_list(card)?;
                     }
                 } else {
-                    self.store.remove_progress(&card.slug)?;
+                    // Quitada en Trakt: deja de salir en «Has empezado», sin borrar lo visto.
+                    self.store.write(|d| {
+                        d.dismissed_started.insert(card.slug.clone());
+                    })?;
                 }
                 changes += 1;
             } else {
@@ -551,7 +564,14 @@ impl Core {
         t.list_set(tok, list, &up.iter().collect::<Vec<_>>(), true).await?;
         t.list_set(tok, list, &down.iter().collect::<Vec<_>>(), false).await?;
         // Lo que queda en las dos partes es la referencia para la próxima vez.
-        let now: Vec<u64> = self.local_list(mine).await.into_keys().collect();
+        let mut now: Vec<u64> = self.local_list(mine).await.0.into_keys().collect();
+        if unresolved {
+            for id in prev.iter().filter(|id| remote.iter().any(|i| i.trakt_id == **id)) {
+                if !now.contains(id) {
+                    now.push(*id);
+                }
+            }
+        }
         self.store.write(|d| {
             d.trakt_synced.insert(name.to_string(), now);
         })?;

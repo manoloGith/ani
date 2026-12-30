@@ -1,11 +1,12 @@
 {
   "name": "VOE",
-  "version": 2,
+  "version": 3,
   "domains": [
     "voe.sx",
     "voe.",
     "voeunblock",
     "voe-un-block",
+    "un-block-voe",
     "launchreliantcleaverriver",
     "jilliandescribecompany",
     "kellywhatcould",
@@ -14,7 +15,88 @@
     "christopheruntilpoint",
     "mikaylaarealike",
     "lauradaydo",
-    "sandrataxeight"
+    "sandrataxeight",
+    "walterprettytheir",
+    "crystaltreatmenteast",
+    "lancewhosedifficult",
+    "dianaavoidthey",
+    "jefferycontrolmodel",
+    "marissasharecareer",
+    "charlestoughrace",
+    "ianrequireadult",
+    "timmaybealready",
+    "jessicayeahcatch",
+    "johnbeyondnation",
+    "jeanprofessorcentral",
+    "juliewomanwish",
+    "garylargeavailable",
+    "jennifereconomicgive",
+    "pamelachangemission",
+    "ellenpoliticalfollow",
+    "caseyimpactstation",
+    "matthewhotelscience",
+    "jessicachoosemake",
+    "stevenfamilyedge",
+    "tracylocalschool",
+    "eugenemakedraw",
+    "katherineschoolphone",
+    "jamesbornmain",
+    "jeremyparticipantanything",
+    "teresapoliticallearn",
+    "megankiddifference",
+    "claireguessthousand",
+    "derricknationtop",
+    "johnfullwonder",
+    "jamespatterncamera",
+    "ashleyhardat",
+    "shanelocaldog",
+    "shannoncoldalready",
+    "arianathankspecial",
+    "caseyseemavoid",
+    "loritrainingstate",
+    "juliaeachsomeone",
+    "allisonargueworker",
+    "susanexpectcare",
+    "brittanytotalunder",
+    "lukesitturn",
+    "johnalwayssame",
+    "mariatheserepublican",
+    "diananatureforeign",
+    "jennifercertaindevelopment",
+    "richardsignfish",
+    "adrianmissionminute",
+    "kristiesoundsimply",
+    "maxfinishseveral",
+    "sandratableother",
+    "brittneystandardwestern",
+    "jamessoundcost",
+    "toddpartneranimal",
+    "lisatrialidea",
+    "donaldlineelse",
+    "josephseveralconcern",
+    "alleneconomicmatter",
+    "robertplacespace",
+    "heatherdiscussionwhen",
+    "jasminetesttry",
+    "erikcoldperson",
+    "roberteachfinal",
+    "loriwithinfamily",
+    "rebeccaneverbase",
+    "sethniceletter",
+    "michaelapplysome",
+    "cindyeyefinal",
+    "shannonpersonalcost",
+    "graceaddresscommunity",
+    "bradleyviewdoctor",
+    "jamiesamewalk",
+    "stevenimaginelittle",
+    "kathleenmemberhistory",
+    "nathanfromsubject",
+    "edwardarriveoften",
+    "jonathansociallike",
+    "smoki.cc",
+    "chuckle-tube",
+    "goofy-banana"
   ],
   "names": [
     "voe"
@@ -30,7 +112,7 @@
         [
           {
             "op": "find",
-            "regex": "window\\.location\\.href\\s*=\\s*['\"](https?://[^'\"]+)['\"]",
+            "regex": "const currentUrl[\\s\\S]*?window\\.location\\.href\\s*=\\s*['\"](https?://[^'\"]+)['\"]",
             "into": [
               "next"
             ]
@@ -38,7 +120,47 @@
           {
             "op": "fetch",
             "url": "{next}",
-            "referer": "{url}"
+            "referer": "{page_url}"
+          }
+        ]
+      ]
+    },
+    {
+      "op": "try",
+      "optional": true,
+      "alternatives": [
+        [
+          {
+            "op": "find",
+            "regex": "const currentUrl[\\s\\S]*?window\\.location\\.href\\s*=\\s*['\"](https?://[^'\"]+)['\"]",
+            "into": [
+              "next"
+            ]
+          },
+          {
+            "op": "fetch",
+            "url": "{next}",
+            "referer": "{page_url}"
+          }
+        ]
+      ]
+    },
+    {
+      "op": "try",
+      "optional": true,
+      "alternatives": [
+        [
+          {
+            "op": "find",
+            "regex": "const currentUrl[\\s\\S]*?window\\.location\\.href\\s*=\\s*['\"](https?://[^'\"]+)['\"]",
+            "into": [
+              "next"
+            ]
+          },
+          {
+            "op": "fetch",
+            "url": "{next}",
+            "referer": "{page_url}"
           }
         ]
       ]
@@ -49,7 +171,89 @@
         [
           {
             "op": "find",
-            "regex": "<script[^>]+type=['\"]application/json['\"][^>]*>\\s*(\\[[^<]+\\])\\s*</script>",
+            "regex": "json['\"]>\\s*\\[\\s*\"([^\"]+)\"\\s*\\]\\s*</script>[\\s\\S]*?<script[^>]*\\ssrc=['\"]([^'\"]+)['\"]",
+            "into": [
+              "blob",
+              "js"
+            ]
+          },
+          {
+            "op": "decode",
+            "var": "js",
+            "steps": [
+              "html_unescape",
+              "absolute"
+            ],
+            "into": "js_url"
+          },
+          {
+            "op": "fetch",
+            "url": "{js_url}",
+            "referer": "{page_url}",
+            "into": "jsfile"
+          },
+          {
+            "op": "find",
+            "from": "jsfile",
+            "regex": "(\\[(?:'\\W{2}'[,\\]]){1,12})",
+            "into": [
+              "lut"
+            ]
+          },
+          {
+            "op": "decode",
+            "var": "blob",
+            "steps": [
+              "rot13",
+              "strip_js:{lut}",
+              "base64",
+              "shift:-3",
+              "reverse",
+              "base64",
+              "unescape_slashes"
+            ],
+            "into": "data"
+          },
+          {
+            "op": "try",
+            "alternatives": [
+              [
+                {
+                  "op": "find",
+                  "from": "data",
+                  "regex": "\"source\"\\s*:\\s*\"(https?:[^\"]+)\"",
+                  "into": [
+                    "video"
+                  ]
+                }
+              ],
+              [
+                {
+                  "op": "find",
+                  "from": "data",
+                  "regex": "\"file\"\\s*:\\s*\"(https?:[^\"]+)\"",
+                  "into": [
+                    "video"
+                  ]
+                }
+              ],
+              [
+                {
+                  "op": "find",
+                  "from": "data",
+                  "regex": "\"direct_access_url\"\\s*:\\s*\"(https?:[^\"]+)\"",
+                  "into": [
+                    "video"
+                  ]
+                }
+              ]
+            ]
+          }
+        ],
+        [
+          {
+            "op": "find",
+            "regex": "<script[^>]+type=['\"]application/json['\"][^>]*>\\s*\\[\\s*\"([^\"]+)\"\\s*\\]\\s*</script>",
             "into": [
               "blob"
             ]
@@ -58,16 +262,50 @@
             "op": "decode",
             "var": "blob",
             "steps": [
-              "json:/0",
               "rot13",
               "strip:@$,^^,~@,%?,*~,!!,#&",
               "base64",
               "shift:-3",
               "reverse",
               "base64",
-              "json:/source"
+              "unescape_slashes"
             ],
-            "into": "video"
+            "into": "data"
+          },
+          {
+            "op": "try",
+            "alternatives": [
+              [
+                {
+                  "op": "find",
+                  "from": "data",
+                  "regex": "\"source\"\\s*:\\s*\"(https?:[^\"]+)\"",
+                  "into": [
+                    "video"
+                  ]
+                }
+              ],
+              [
+                {
+                  "op": "find",
+                  "from": "data",
+                  "regex": "\"file\"\\s*:\\s*\"(https?:[^\"]+)\"",
+                  "into": [
+                    "video"
+                  ]
+                }
+              ],
+              [
+                {
+                  "op": "find",
+                  "from": "data",
+                  "regex": "\"direct_access_url\"\\s*:\\s*\"(https?:[^\"]+)\"",
+                  "into": [
+                    "video"
+                  ]
+                }
+              ]
+            ]
           }
         ],
         [
@@ -95,13 +333,21 @@
             ],
             "into": "video"
           }
+        ],
+        [
+          {
+            "op": "find",
+            "regex": "['\"]mp4['\"]\\s*:\\s*['\"](https?://[^'\"]+)['\"]",
+            "into": [
+              "video"
+            ]
+          }
         ]
       ]
     }
   ],
   "result": {
     "url": "{video}",
-    "kind": "hls",
     "referer": "{origin}/"
   }
 }

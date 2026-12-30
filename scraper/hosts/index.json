@@ -1,13 +1,13 @@
 {
   "hosts": {
     "jkanime": 2,
-    "voe": 2,
-    "streamwish": 2,
-    "vidhide": 3,
+    "voe": 3,
+    "streamwish": 3,
+    "vidhide": 4,
     "mp4upload": 3,
-    "streamtape": 2,
-    "doodstream": 2,
-    "mixdrop": 2,
+    "streamtape": 3,
+    "doodstream": 3,
+    "mixdrop": 3,
     "okru": 2,
     "mediafire": 2
   }

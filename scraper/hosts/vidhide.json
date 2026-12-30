@@ -1,6 +1,6 @@
 {
   "name": "VidHide",
-  "version": 3,
+  "version": 4,
   "domains": [
     "vidhide",
     "vidhidepro",
@@ -132,15 +132,42 @@
             ]
           },
           {
-            "op": "fetch",
-            "url": "{origin}/api/stream/tracking?c={token}&transport=body",
-            "referer": "{page_url}",
-            "headers": {
-              "Accept": "application/json, text/plain, */*"
-            },
-            "into": "trk",
-            "save_headers": [
-              "x-tracking"
+            "op": "try",
+            "alternatives": [
+              [
+                {
+                  "op": "fetch",
+                  "url": "{origin}/api/stream/tracking?c={token}&transport=body",
+                  "referer": "{page_url}",
+                  "headers": {
+                    "Accept": "application/json, text/plain, */*"
+                  },
+                  "into": "trk",
+                  "save_headers": [
+                    "x-tracking"
+                  ]
+                }
+              ],
+              [
+                {
+                  "op": "fetch",
+                  "url": "{origin}/api/stream?s={slug}&ld=1",
+                  "referer": "{page_url}",
+                  "into": "pre"
+                },
+                {
+                  "op": "fetch",
+                  "url": "{origin}/api/stream/tracking?c={token}&ld=1",
+                  "referer": "{page_url}",
+                  "headers": {
+                    "Accept": "application/json, text/plain, */*"
+                  },
+                  "into": "trk",
+                  "save_headers": [
+                    "x-tracking"
+                  ]
+                }
+              ]
             ]
           },
           {
@@ -164,6 +191,24 @@
                   "var": "stream",
                   "steps": [
                     "json:/stream/hls"
+                  ],
+                  "into": "video"
+                },
+                {
+                  "op": "find",
+                  "regex": "^(https?://.+)$",
+                  "from": "video",
+                  "into": [
+                    "video"
+                  ]
+                }
+              ],
+              [
+                {
+                  "op": "decode",
+                  "var": "stream",
+                  "steps": [
+                    "json:/stream/tiktok"
                   ],
                   "into": "video"
                 },

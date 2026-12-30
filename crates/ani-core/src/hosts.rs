@@ -308,6 +308,26 @@ pub fn transform(v: &str, step: &str, vars: &Vars) -> Result<String> {
             }
             s
         }
+        // strip_js:['@$','^^',…] → quita cada trozo de una lista JS (la de VOE
+        // cambia y viene en su propio script).
+        "strip_js" => {
+            static RE_ITEM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"'((?:\\.|[^'\\])*)'|"((?:\\.|[^"\\])*)""#).unwrap());
+            let list = arg.unwrap_or_default();
+            let mut s = v.to_string();
+            let mut n = 0;
+            for c in RE_ITEM.captures_iter(&list) {
+                let item = c.get(1).or_else(|| c.get(2)).map(|m| m.as_str()).unwrap_or("");
+                let item = item.replace("\\'", "'").replace("\\\"", "\"").replace("\\\\", "\\");
+                if !item.is_empty() {
+                    s = s.replace(&item, "");
+                    n += 1;
+                }
+            }
+            if n == 0 {
+                bail!("strip_js sin elementos");
+            }
+            s
+        }
         // replace:de=>a
         "replace" => {
             let a = arg.unwrap_or_default();
@@ -615,6 +635,13 @@ mod tests {
         assert_eq!(transform(&enc, &format!("aes_cbc_decrypt:{k}:{iv}"), &v).unwrap(), "slug123");
     }
 
+    #[test]
+    fn strip_js() {
+        let mut v = Vars::new();
+        v.insert("lut".into(), "['@$','^^','~@','%?','*~','!!','#&']".into());
+        assert_eq!(transform("a@$b^^c#&d", "strip_js:{lut}", &v).unwrap(), "abcd");
+    }
+
     /// VOE: la cadena de decodificación actual (rot13, limpiar, base64, -3, invertir, base64, JSON).
     #[test]
     fn voe_chain() {
@@ -631,8 +658,23 @@ mod tests {
         vars.insert("page".into(), page);
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let client = reqwest::Client::new();
-        let steps: Vec<Op> = def.steps.into_iter().filter(|o| !matches!(o, Op::Fetch { .. })).collect();
+        let steps: Vec<Op> = def.steps.clone().into_iter().filter(|o| !matches!(o, Op::Fetch { .. })).collect();
         rt.block_on(run(&client, &steps, &mut vars)).unwrap();
         assert_eq!(fill(&def.result.url, &vars), "https://cdn.voe/x/master.m3u8");
+
+        // Variante actual: la lista de trozos a quitar viene en el script de la página.
+        let mut s = e(&shifted);
+        s.insert_str(6, "&%");
+        let encoded = transform(&s, "rot13", &Vars::new()).unwrap();
+        let page = format!(r#"<script type="application/json">["{encoded}"]</script><script src="/js/x.js"></script>"#);
+        let Op::Try { alternatives, .. } = def.steps.last().unwrap() else { panic!() };
+        let alt: Vec<Op> = alternatives[0].iter().filter(|o| !matches!(o, Op::Fetch { .. })).cloned().collect();
+        let mut vars = Vars::new();
+        vars.insert("page".into(), page);
+        vars.insert("page_url".into(), "https://voe.sx/e/abc".into());
+        vars.insert("jsfile".into(), "var a=['&%','@$','^^'];".into());
+        rt.block_on(run(&client, &alt, &mut vars)).unwrap();
+        assert_eq!(vars["js_url"], "https://voe.sx/js/x.js");
+        assert_eq!(vars["video"], "https://cdn.voe/x/master.m3u8");
     }
 }

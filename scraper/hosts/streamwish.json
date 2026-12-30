@@ -1,6 +1,6 @@
 {
   "name": "Streamwish",
-  "version": 2,
+  "version": 3,
   "domains": [
     "streamwish",
     "wishembed",
@@ -88,6 +88,62 @@
         ],
         [
           {
+            "op": "fetch"
+          },
+          {
+            "op": "try",
+            "optional": true,
+            "alternatives": [
+              [
+                {
+                  "op": "unpack"
+                }
+              ]
+            ]
+          },
+          {
+            "op": "try",
+            "alternatives": [
+              [
+                {
+                  "op": "find",
+                  "regex": "['\"]hls[24]['\"]\\s*:\\s*['\"]([^'\"]+)['\"]",
+                  "into": [
+                    "rel"
+                  ]
+                },
+                {
+                  "op": "decode",
+                  "var": "rel",
+                  "steps": [
+                    "unescape_slashes",
+                    "absolute"
+                  ],
+                  "into": "video"
+                }
+              ],
+              [
+                {
+                  "op": "find",
+                  "regex": "sources\\s*:\\s*\\[\\s*\\{\\s*file\\s*:\\s*['\"]([^'\"]+)['\"]",
+                  "into": [
+                    "rel"
+                  ]
+                },
+                {
+                  "op": "decode",
+                  "var": "rel",
+                  "steps": [
+                    "absolute"
+                  ],
+                  "into": "video"
+                }
+              ]
+            ]
+          }
+        ],
+        [
+          {
             "op": "fetch",
             "url": "https://streamwish.com/e/{id}"
           },
@@ -155,6 +211,166 @@
             "regex": "(https?://[^\"'\\s<>]*m3u8[^\"'\\s<>]*)",
             "into": [
               "video"
+            ]
+          }
+        ],
+        [
+          {
+            "op": "fetch"
+          },
+          {
+            "op": "find",
+            "regex": "/([^/?#]+)/?(?:[?#].*)?$",
+            "from": "page_url",
+            "into": [
+              "slug"
+            ]
+          },
+          {
+            "op": "set",
+            "var": "hosthex",
+            "value": "{host}"
+          },
+          {
+            "op": "decode",
+            "var": "hosthex",
+            "steps": [
+              "hex"
+            ]
+          },
+          {
+            "op": "set",
+            "var": "iv",
+            "value": "1f5101f5dd1f5111f6aa1f6e126a1{hosthex}"
+          },
+          {
+            "op": "decode",
+            "var": "iv",
+            "steps": [
+              "take:32",
+              "padend:32:0"
+            ]
+          },
+          {
+            "op": "set",
+            "var": "token",
+            "value": "{slug}"
+          },
+          {
+            "op": "decode",
+            "var": "token",
+            "steps": [
+              "aes_cbc_encrypt:1d54a1d53c1d56e1d6811d53c1d6831d:{iv}"
+            ]
+          },
+          {
+            "op": "try",
+            "alternatives": [
+              [
+                {
+                  "op": "fetch",
+                  "url": "{origin}/api/stream/tracking?c={token}&transport=body",
+                  "referer": "{page_url}",
+                  "headers": {
+                    "Accept": "application/json, text/plain, */*"
+                  },
+                  "into": "trk",
+                  "save_headers": [
+                    "x-tracking"
+                  ]
+                }
+              ],
+              [
+                {
+                  "op": "fetch",
+                  "url": "{origin}/api/stream?s={slug}&ld=1",
+                  "referer": "{page_url}",
+                  "into": "pre"
+                },
+                {
+                  "op": "fetch",
+                  "url": "{origin}/api/stream/tracking?c={token}&ld=1",
+                  "referer": "{page_url}",
+                  "headers": {
+                    "Accept": "application/json, text/plain, */*"
+                  },
+                  "into": "trk",
+                  "save_headers": [
+                    "x-tracking"
+                  ]
+                }
+              ]
+            ]
+          },
+          {
+            "op": "set",
+            "var": "stream",
+            "value": "{trk_h_x_tracking}"
+          },
+          {
+            "op": "decode",
+            "var": "stream",
+            "steps": [
+              "aes_cbc_decrypt:1d54a1d53c1d56e1d6811d53c1d6831d:{iv}"
+            ]
+          },
+          {
+            "op": "try",
+            "alternatives": [
+              [
+                {
+                  "op": "decode",
+                  "var": "stream",
+                  "steps": [
+                    "json:/stream/hls"
+                  ],
+                  "into": "video"
+                },
+                {
+                  "op": "find",
+                  "regex": "^(https?://.+)$",
+                  "from": "video",
+                  "into": [
+                    "video"
+                  ]
+                }
+              ],
+              [
+                {
+                  "op": "decode",
+                  "var": "stream",
+                  "steps": [
+                    "json:/stream/tiktok"
+                  ],
+                  "into": "video"
+                },
+                {
+                  "op": "find",
+                  "regex": "^(https?://.+)$",
+                  "from": "video",
+                  "into": [
+                    "video"
+                  ]
+                }
+              ],
+              [
+                {
+                  "op": "decode",
+                  "var": "stream",
+                  "steps": [
+                    "json:/stream/direct"
+                  ],
+                  "into": "video"
+                },
+                {
+                  "op": "find",
+                  "regex": "^(https?://.+)$",
+                  "from": "video",
+                  "into": [
+                    "video"
+                  ]
+                }
+              ]
             ]
           }
         ]

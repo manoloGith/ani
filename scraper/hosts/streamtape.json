@@ -1,6 +1,6 @@
 {
   "name": "Streamtape",
-  "version": 2,
+  "version": 3,
   "domains": [
     "streamtape",
     "strtape",
@@ -28,13 +28,32 @@
       "op": "fetch"
     },
     {
-      "op": "find",
-      "regex": "getElementById\\(['\"](?:robotlink|ideoolink|norobotlink|botlink)['\"]\\)\\.innerHTML\\s*=\\s*['\"]([^'\"]+)['\"]\\s*\\+\\s*\\(?['\"]([^'\"]+)['\"]\\)?\\.substring\\((\\d+)\\)(?:\\.substring\\((\\d+)\\))?",
-      "into": [
-        "a",
-        "b",
-        "n1",
-        "n2"
+      "op": "try",
+      "alternatives": [
+        [
+          {
+            "op": "find",
+            "regex": "getElementById\\(['\"](?:robotlink|ideoolink|norobotlink|botlink)['\"]\\)\\.innerHTML\\s*=\\s*['\"]([^'\"]+)['\"]\\s*\\+\\s*\\(?['\"]([^'\"]+)['\"]\\)?\\.substring\\((\\d+)\\)(?:\\.substring\\((\\d+)\\))?",
+            "into": [
+              "a",
+              "b",
+              "n1",
+              "n2"
+            ]
+          }
+        ],
+        [
+          {
+            "op": "find",
+            "regex": "ById\\(['\"][^'\"]+['\"]\\)\\.innerHTML\\s*=\\s*['\"](//[^'\"]+)['\"]\\s*\\+\\s*\\(?['\"]([^'\"]+)['\"]\\)?\\.substring\\((\\d+)\\)(?:\\.substring\\((\\d+)\\))?",
+            "into": [
+              "a",
+              "b",
+              "n1",
+              "n2"
+            ]
+          }
+        ]
       ]
     },
     {

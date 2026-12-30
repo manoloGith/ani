@@ -1,6 +1,6 @@
 {
   "name": "Doodstream",
-  "version": 2,
+  "version": 3,
   "domains": [
     "dood",
     "ds2play",
@@ -18,7 +18,8 @@
     "playmogo",
     "vide0",
     "d-s.io",
-    "myvidplay"
+    "myvidplay",
+    "dood."
   ],
   "names": [
     "dood"
@@ -32,6 +33,42 @@
   "steps": [
     {
       "op": "fetch"
+    },
+    {
+      "op": "try",
+      "optional": true,
+      "alternatives": [
+        [
+          {
+            "op": "find",
+            "regex": "(/pass_md5/[^'\"]+)",
+            "into": [
+              "md5"
+            ]
+          }
+        ],
+        [
+          {
+            "op": "find",
+            "regex": "<iframe[^>]+src=['\"]([^'\"]+)['\"]",
+            "into": [
+              "ifr"
+            ]
+          },
+          {
+            "op": "decode",
+            "var": "ifr",
+            "steps": [
+              "absolute"
+            ]
+          },
+          {
+            "op": "fetch",
+            "url": "{ifr}",
+            "referer": "{page_url}"
+          }
+        ]
+      ]
     },
     {
       "op": "find",
@@ -54,9 +91,26 @@
       "into": "base"
     },
     {
-      "op": "set",
-      "var": "video",
-      "value": "{base}{rand:10}?token={token}&expiry={now_ms}"
+      "op": "try",
+      "alternatives": [
+        [
+          {
+            "op": "find",
+            "from": "base",
+            "regex": "^\\s*(https?://\\S*cloudflarestorage\\S*)\\s*$",
+            "into": [
+              "video"
+            ]
+          }
+        ],
+        [
+          {
+            "op": "set",
+            "var": "video",
+            "value": "{base}{rand:10}?token={token}&expiry={now_ms}"
+          }
+        ]
+      ]
     }
   ],
   "result": {

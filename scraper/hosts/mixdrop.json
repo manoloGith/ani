@@ -1,6 +1,6 @@
 {
   "name": "Mixdrop",
-  "version": 2,
+  "version": 3,
   "domains": [
     "mixdrop",
     "mixdrp",
@@ -25,11 +25,39 @@
       "op": "fetch"
     },
     {
-      "op": "unpack"
+      "op": "try",
+      "optional": true,
+      "alternatives": [
+        [
+          {
+            "op": "find",
+            "regex": "location\\s*=\\s*['\"](/[^'\"]+)['\"]",
+            "into": [
+              "loc"
+            ]
+          },
+          {
+            "op": "fetch",
+            "url": "{origin}{loc}",
+            "referer": "{page_url}"
+          }
+        ]
+      ]
+    },
+    {
+      "op": "try",
+      "optional": true,
+      "alternatives": [
+        [
+          {
+            "op": "unpack"
+          }
+        ]
+      ]
     },
     {
       "op": "find",
-      "regex": "(?:MDCore|vsr)\\.wurl\\s*=\\s*['\"]([^'\"]+)['\"]",
+      "regex": "(?:vsr|wurl|surl)[^=]*=\\s*['\"]([^'\"]+)['\"]",
       "into": [
         "video"
       ]
