@@ -40,6 +40,9 @@ pub struct Settings {
     pub watched_threshold: f64,
     pub scraper_update_url: String,
     pub scraper_auto_update: bool,
+    /// Buscar versiones nuevas de la app en GitHub (y si incluir las beta).
+    pub app_auto_update: bool,
+    pub app_update_betas: bool,
     pub trakt: TraktSettings,
     /// API key (v3) o token de lectura (v4) de TMDB: capturas y sinopsis en español.
     pub tmdb_api_key: String,
@@ -66,6 +69,8 @@ impl Default for Settings {
             watched_threshold: 85.0,
             scraper_update_url: DEFAULT_UPDATE_URL.into(),
             scraper_auto_update: true,
+            app_auto_update: true,
+            app_update_betas: true,
             trakt: TraktSettings::default(),
             tmdb_api_key: String::new(),
             realdebrid_enabled: false,

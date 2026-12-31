@@ -1204,10 +1204,53 @@ async function renderSettings(_m, token) {
     h('section', { class: 'section' }, h('h2', {}, 'Qué servidores funcionan mejor'),
       h('p', { class: 'muted' }, 'La app apunta cada intento y prueba primero, dentro de tu idioma, los servidores que mejor han funcionado. Si uno avisa de un límite (de visionados o de ancho de banda) no se considera peor: sólo pasa al final durante 3 horas. Los fallos se guardan en un registro para mejorar los scrapers.'),
       statsBox),
+    (info.platform === 'android' || info.platform === 'windows') ? h('section', { class: 'section' }, h('h2', {}, 'Actualizaciones de la app'),
+      h('p', { class: 'muted' }, `Versión instalada: ${info.version}. Las versiones nuevas se buscan en el repositorio de GitHub.`),
+      toggle(s, 'app_auto_update', 'Avisar de versiones nuevas', 'Al abrir la app, como mucho una vez cada 6 horas.'),
+      toggle(s, 'app_update_betas', 'Incluir versiones beta', 'Las beta llegan antes, pero pueden tener fallos.'),
+      h('div', { class: 'row-btns', style: { margin: '10px 0' } }, btn('Buscar actualización', () => checkAppUpdate(true), '', { dataset: { key: 'upd:check' } }))) : null,
     h('section', { class: 'section' }, h('h2', {}, 'Acerca de'),
       h('p', { class: 'muted' }, `Ani ${info.version} · ${info.platform} · fuente: ${info.base_url}`),
       info.data_dir ? h('p', { class: 'muted' }, `Datos guardados en: ${info.data_dir}`) : null)));
   restoreFocus();
+}
+
+// ============================================================ Actualizar la app
+
+/** Busca una versión nueva en GitHub y la ofrece. `manual`: avisa también si no hay. */
+async function checkAppUpdate(manual = false) {
+  let u;
+  try {
+    u = await invoke('update_check');
+  } catch (e) {
+    if (manual) toast(`No se pudo comprobar: ${errMsg(e)}`, true);
+    return;
+  }
+  if (!u.available) {
+    if (manual) toast(`Tienes la última versión (${u.current}).`);
+    return;
+  }
+  const mb = u.size ? ` · ${(u.size / 1048576).toFixed(0)} MB` : '';
+  const notes = (u.notes || '').split('\n').map((l) => l.trim()).filter(Boolean).slice(0, 12);
+  const status = h('p', { class: 'muted' });
+  const go = btn('Actualizar ahora', async () => {
+    go.disabled = true;
+    status.textContent = 'Descargando…';
+    try {
+      const msg = await invoke('update_install', { url: u.asset_url });
+      status.textContent = msg;
+    } catch (e) {
+      status.textContent = errMsg(e);
+      go.disabled = false;
+    }
+  }, 'primary', { 'data-autofocus': true });
+  openModal([
+    h('h2', {}, `Nueva versión ${u.version}${u.prerelease ? ' (beta)' : ''}`),
+    h('p', { class: 'muted' }, `Tienes la ${u.current}${mb}.${state.info?.platform === 'android' ? ' Se abrirá el instalador de Android: confirma «Actualizar».' : ' La app se cerrará y se abrirá la versión nueva.'}`),
+    notes.length ? h('ul', { class: 'log-list' }, notes.map((l) => h('li', { class: 'focusable', tabindex: 0 }, l.replace(/^[-*]\s*/, '')))) : null,
+    status,
+    h('div', { class: 'row-btns' }, go, btn('Más tarde', () => closeModal())),
+  ]);
 }
 
 // ============================================================ Configurar desde el móvil
@@ -2065,6 +2108,14 @@ async function boot() {
     }).catch((e) => console.warn('trakt sync', e));
   };
   syncLists();
+  // Versión nueva de la app (como mucho cada 6 horas).
+  if (state.settings?.app_auto_update !== false && (state.info?.platform === 'android' || state.info?.platform === 'windows')) {
+    const last = +(localStorage.getItem('ani.updateCheck') || 0);
+    if (Date.now() - last > 6 * 3600 * 1000) {
+      localStorage.setItem('ani.updateCheck', String(Date.now()));
+      setTimeout(() => { if (!location.hash.startsWith('#/ver/') && !$('.modal-back')) checkAppUpdate(false); }, 4000);
+    }
+  }
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && !location.hash.startsWith('#/ver/')) syncLists(); });
   setInterval(() => { if (!location.hash.startsWith('#/ver/')) syncLists(); }, 15 * 60 * 1000);
 }

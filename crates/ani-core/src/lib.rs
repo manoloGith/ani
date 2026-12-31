@@ -25,5 +25,6 @@ pub mod setup_server;
 pub mod store;
 pub mod trakt;
 pub mod unpacker;
+pub mod update;
 
 pub use models::*;

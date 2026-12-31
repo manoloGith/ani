@@ -133,9 +133,18 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: dist
+      # Archivos de la versión: APK de Android TV, Ani.exe (para la
+      # actualización automática de Windows) y el zip portable completo.
+      - name: Preparar archivos
+        run: |
+          mkdir -p rel
+          cp dist/ani-androidtv/ani-androidtv.apk rel/
+          cp dist/ani-windows-portable/Ani/Ani.exe rel/Ani.exe
+          (cd dist/ani-windows-portable && zip -qr ../../rel/Ani-windows-portable.zip Ani)
+          ls -l rel
       - uses: softprops/action-gh-release@v2
         with:
-          files: dist/**/*
+          files: rel/*
           # v0.2.0-beta.1 y similares (con guion) se publican como prelanzamiento.
           prerelease: ${{ contains(github.ref_name, '-') }}
           generate_release_notes: true

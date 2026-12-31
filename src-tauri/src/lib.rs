@@ -842,6 +842,58 @@ async fn app_info(st: AppState<'_>) -> Res<AppInfo> {
     })
 }
 
+// ============================================================ actualizaciones de la app
+
+const UPDATE_ASSET: &str = if cfg!(target_os = "android") { ".apk" } else { ".exe" };
+
+/// ¿Hay una versión nueva en GitHub (incluidas las beta si así está en Ajustes)?
+#[tauri::command]
+async fn update_check(st: AppState<'_>) -> Res<ani_core::update::UpdateInfo> {
+    let betas = st.store.settings().app_update_betas;
+    ani_core::update::check(&st.http, env!("CARGO_PKG_VERSION"), betas, UPDATE_ASSET).await.map_err(|e| format!("{e:#}"))
+}
+
+/// Descarga e instala la versión nueva. Android: abre el instalador del
+/// sistema. Windows: cambia Ani.exe por el nuevo y reinicia la app.
+#[tauri::command]
+async fn update_install(app: tauri::AppHandle, st: AppState<'_>, url: String) -> Res<String> {
+    if !url.starts_with("https://github.com/manoloGith/ani/releases/download/") && !url.starts_with("https://github.com/manologith/ani/releases/download/") {
+        return Err("enlace de actualización no válido".into());
+    }
+    let bytes = ani_core::update::download(&st.http, &url).await.map_err(|e| format!("{e:#}"))?;
+    #[cfg(target_os = "android")]
+    {
+        let dir = app.path().app_cache_dir().map_err(e2s)?.join("updates");
+        std::fs::create_dir_all(&dir).map_err(e2s)?;
+        let path = dir.join("ani-update.apk");
+        std::fs::write(&path, &bytes).map_err(e2s)?;
+        let p = path.display().to_string();
+        let handle = app.clone();
+        tauri::async_runtime::spawn_blocking(move || handle.state::<tauri_plugin_exoplayer::ExoPlayer<tauri::Wry>>().install_apk(&p)).await.map_err(e2s)??;
+        return Ok("Se ha abierto el instalador de Android.".into());
+    }
+    #[cfg(windows)]
+    {
+        let exe = std::env::current_exe().map_err(e2s)?;
+        let old = exe.with_extension("old.exe");
+        let _ = std::fs::remove_file(&old);
+        // Windows deja renombrar el programa en marcha (no borrarlo).
+        std::fs::rename(&exe, &old).map_err(|e| format!("no se pudo apartar la versión actual: {e}"))?;
+        if let Err(e) = std::fs::write(&exe, &bytes) {
+            let _ = std::fs::rename(&old, &exe);
+            return Err(format!("no se pudo guardar la versión nueva: {e}"));
+        }
+        std::process::Command::new(&exe).spawn().map_err(|e| format!("no se pudo abrir la versión nueva: {e}"))?;
+        app.exit(0);
+        return Ok("Reiniciando…".into());
+    }
+    #[allow(unreachable_code)]
+    {
+        let _ = (app, bytes);
+        Err("La actualización automática sólo está disponible en Windows y Android.".into())
+    }
+}
+
 #[tauri::command]
 async fn filters(st: AppState<'_>) -> Res<Value> {
     let mut v = serde_json::to_value(&st.jk.read().await.def().filters).map_err(e2s)?;
@@ -1995,6 +2047,10 @@ pub fn run() {
             });
         })
         .setup(|app| {
+            // Restos de una actualización anterior (Windows).
+            if let Ok(exe) = std::env::current_exe() {
+                let _ = std::fs::remove_file(exe.with_extension("old.exe"));
+            }
             let data_dir = data_dir_for(app);
             std::fs::create_dir_all(&data_dir)?;
             #[cfg(windows)]
@@ -2084,6 +2140,8 @@ pub fn run() {
             rd_enabled,
             stream_status,
             native_play,
+            update_check,
+            update_install,
             trakt_sync_list,
             hosts_list,
             server_report,

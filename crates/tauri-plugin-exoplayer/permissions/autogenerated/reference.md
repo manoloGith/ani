@@ -18,6 +18,32 @@ Permite reproducir con ExoPlayer.
 <tr>
 <td>
 
+`exoplayer:allow-installApk`
+
+</td>
+<td>
+
+Enables the installApk command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`exoplayer:deny-installApk`
+
+</td>
+<td>
+
+Denies the installApk command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
 `exoplayer:allow-play`
 
 </td>

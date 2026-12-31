@@ -52,6 +52,11 @@ impl<R: Runtime> ExoPlayer<R> {
     pub fn play(&self, args: PlayArgs) -> Result<PlayResult, String> {
         self.0.run_mobile_plugin("play", args).map_err(|e| e.to_string())
     }
+
+    /// Abre el instalador de Android con el APK descargado.
+    pub fn install_apk(&self, path: &str) -> Result<(), String> {
+        self.0.run_mobile_plugin::<serde_json::Value>("installApk", serde_json::json!({ "path": path })).map(|_| ()).map_err(|e| e.to_string())
+    }
 }
 
 pub fn init<R: Runtime>() -> TauriPlugin<R> {
