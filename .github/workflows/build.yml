@@ -136,3 +136,6 @@ jobs:
       - uses: softprops/action-gh-release@v2
         with:
           files: dist/**/*
+          # v0.2.0-beta.1 y similares (con guion) se publican como prelanzamiento.
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          generate_release_notes: true
