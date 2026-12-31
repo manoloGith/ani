@@ -4,7 +4,7 @@
     <application>
         <!-- Actualizaciones: el instalador del sistema lee el APK descargado. -->
         <provider
-            android:name="androidx.core.content.FileProvider"
+            android:name="com.manolo.ani.exoplayer.AniUpdateProvider"
             android:authorities="${applicationId}.aniupdate"
             android:exported="false"
             android:grantUriPermissions="true">
